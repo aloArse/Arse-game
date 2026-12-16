@@ -609,6 +609,7 @@ export class Engine {
     if (this.mode === "playing") {
       this.npc.update(dt, {
         heroPos: this.pos,
+        lightPhase: phase,
         nearestEnemy: (x, z, maxDist) => this.nearestEnemyWorld(x, z, maxDist),
         fires: this.city.fires.map((f) => f.p),
         fx: this.fx,

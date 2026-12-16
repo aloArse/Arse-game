@@ -9,7 +9,7 @@ export const GRID = 19;
 export const CITY_HALF = (CELL * GRID) / 2;
 
 const MAX_SLABS = 1500;              // per style mesh (×5 styles)
-const MAX_PROPS = 1600;
+const MAX_PROPS = 2400;
 const MAX_DEBRIS = 900;
 
 /** battle arena: open plaza at the heart of the city */
@@ -91,8 +91,9 @@ const _col = new THREE.Color();
 /* ================= FACADE STYLES =================
    One tile = one slab face (repeat 1,1). Rows are REAL floors
    (3-4m each) so windows never collapse into stripes.
-   0 glassTower  · 1 modernBand  · 2 concretePunch  · 3 brickWalkup  · 4 artDeco */
-export const FACADE_STYLES = 5;
+   0 glassTower  · 1 modernBand  · 2 concretePunch  · 3 brickWalkup  · 4 artDeco
+   5 industrial  (corrugated sheds, roll-up doors, clerestory strip) */
+export const FACADE_STYLES = 6;
 
 interface FacadeStyleDef {
   mat: THREE.MeshStandardMaterial;
@@ -330,6 +331,63 @@ function buildFacadeStyles(): FacadeStyleDef[] {
       mat: { roughness: 0.8, metalness: 0.05 },
       tint: [0.1, 0.14, 0.8], night: 1.05,
     },
+    // ---- 5 industrial: corrugated metal shed, clerestory strip, roll-up door ----
+    {
+      draw: (g) => {
+        const cells: [number, number, number, number][] = [];
+        // galvanized steel base + rust hints
+        g.fillStyle = "#787e86";
+        g.fillRect(0, 0, W, H);
+        noise(g, W, H, 600, 0.08);
+        // vertical corrugation ribs
+        for (let x = 0; x < W; x += 16) {
+          g.fillStyle = "rgba(30,36,46,0.30)";
+          g.fillRect(x, 0, 3, H);
+          g.fillStyle = "rgba(235,240,248,0.16)";
+          g.fillRect(x + 3, 0, 3, H);
+        }
+        // rust streaks
+        for (let i = 0; i < 12; i++) {
+          g.fillStyle = `rgba(140,84,44,${0.08 + Math.random() * 0.12})`;
+          g.fillRect(Math.random() * W, Math.random() * H * 0.7, 6 + Math.random() * 10, 40 + Math.random() * 90);
+        }
+        // clerestory window strip near the top
+        const cy = 74;
+        g.fillStyle = "rgba(10,14,20,0.5)";
+        g.fillRect(10, cy - 6, W - 20, 40);
+        for (let x = 14; x < W - 22; x += 28) {
+          windowCell(g, x, cy, 20, 26, ["#3a4148", "#20262e"]);
+          cells.push([x, cy, 20, 26]);
+        }
+        // roof cap band
+        g.fillStyle = "rgba(40,46,56,0.75)";
+        g.fillRect(0, 40, W, 14);
+        g.fillStyle = "rgba(220,228,238,0.20)";
+        g.fillRect(0, 54, W, 3);
+        // big roll-up door (horizontal slats)
+        const dx = 58, dw = 140;
+        g.fillStyle = "rgba(12,16,24,0.5)";
+        g.fillRect(dx - 5, 300, dw + 10, 196);
+        for (let y = 306; y < 492; y += 15) {
+          const gr = g.createLinearGradient(dx, y, dx, y + 15);
+          gr.addColorStop(0, "#9aa2ac");
+          gr.addColorStop(0.5, "#6f767f");
+          gr.addColorStop(1, "#565d66");
+          g.fillStyle = gr;
+          g.fillRect(dx, y, dw, 13);
+        }
+        // small personnel door + hazard stripe
+        g.fillStyle = "#3c434e";
+        g.fillRect(22, 402, 26, 94);
+        g.fillStyle = "rgba(240,190,60,0.85)";
+        for (let x = 0; x < 46; x += 12) g.fillRect(206 + (x % 24) - 10, 396, 6, 8);
+        g.fillStyle = "rgba(20,24,32,0.6)";
+        g.fillRect(0, H - 8, W, 8);
+        return cells;
+      },
+      mat: { roughness: 0.55, metalness: 0.45 },
+      tint: [0.58, 0.06, 0.78], night: 0.6,
+    },
   ];
 
   return defs.map((d) => {
@@ -503,6 +561,13 @@ export class City {
   demolished = 0;
 
   private slabMeshes: THREE.InstancedMesh[] = [];
+  /** neon street-level shop signs (4 Persian variants) */
+  signMeshes: THREE.InstancedMesh[] = [];
+  private signMats: THREE.MeshStandardMaterial[] = [];
+  private signOwners: number[][] = [];   // per variant: building id per instance
+  private signPos: { x: number; y: number; z: number; ry: number }[][] = [];
+  fireEscapes = 0;
+  waterTanks = 0;
   private facadeStyles: FacadeStyleDef[] = [];
   private propMesh!: THREE.InstancedMesh;
   private debrisMesh!: THREE.InstancedMesh;
@@ -610,24 +675,27 @@ export class City {
         // scattered parks / parking lots
         if (Math.random() < 0.055) continue;
 
-        // districts: downtown core → midtown → outskirts → edge suburbs
+        // districts: downtown core → midtown → outskirts → industrial belt
         let hMin = 16, hMax = 46;
         if (distC < 0.34) { hMin = 88; hMax = 232; }        // downtown
         else if (distC < 0.62) { hMin = 42; hMax = 118; }   // midtown
         else if (distC < 0.85) { hMin = 20; hMax = 62; }    // outskirts
+        else { hMin = 12; hMax = 34; }                      // industrial belt at the rim
 
         // landmark megatowers on the diagonal
         const landmark = distC > 0.3 && distC < 0.52 && Math.abs(Math.abs(gx - half) - Math.abs(gz - half)) < 0.6 && (gx + gz) % 7 === 3;
 
-        const w = 26 + Math.random() * 22;
-        const d = 26 + Math.random() * 22;
+        const industrial = distC >= 0.85 || (distC > 0.62 && Math.random() < 0.22);
+        const w = industrial ? 34 + Math.random() * 26 : 26 + Math.random() * 22;
+        const d = industrial ? 34 + Math.random() * 26 : 26 + Math.random() * 22;
         const h = landmark ? 268 + Math.random() * 58 : hMin + Math.pow(Math.random(), 1.5) * (hMax - hMin);
         const n = Math.max(3, Math.min(12, Math.round(h / 26)));
         const sh = h / n;
 
         // ---- pick the facade style by district ----
         let style: number;
-        if (landmark) style = 4;                                              // art deco crown towers
+        if (industrial) style = 5;                                            // corrugated sheds
+        else if (landmark) style = 4;                                         // art deco crown towers
         else if (distC < 0.34) style = Math.random() < 0.68 ? 0 : 4;          // glass + deco
         else if (distC < 0.62) style = Math.random() < 0.55 ? 1 : 2;          // bands + punched concrete
         else style = Math.random() < 0.6 ? 3 : 2;                             // brick walkups + concrete
@@ -711,13 +779,43 @@ export class City {
           }
         }
 
-        // rooftop props (AC units, spire, mast)
+        // fire escapes: zig-zag shaft on the street corner of walk-ups
+        if (style === 3 && h < 95 && propIdx < MAX_PROPS - 3) {
+          const sx = Math.random() > 0.5 ? 1 : -1;
+          const sz = Math.random() > 0.5 ? 1 : -1;
+          // vertical shaft
+          this.props.push({
+            b: b.id, alive: true,
+            p: new THREE.Vector3(b.x + sx * (w / 2 + 0.55), h * 0.42, b.z + sz * (d / 2 + 0.55)),
+            s: new THREE.Vector3(1.1, h * 0.78, 0.95),
+            ry: 0,
+          });
+          b.props.push(propIdx++);
+          // two landings sticking out (reads as stairs from a distance)
+          for (let li = 0; li < 2 && propIdx < MAX_PROPS; li++) {
+            this.props.push({
+              b: b.id, alive: true,
+              p: new THREE.Vector3(
+                b.x + sx * (w / 2 + 1.1),
+                h * (0.3 + li * 0.32),
+                b.z + sz * (d / 2 + 1.1),
+              ),
+              s: new THREE.Vector3(2.4, 0.28, 2.0),
+              ry: 0,
+            });
+            b.props.push(propIdx++);
+          }
+          this.fireEscapes++;
+        }
+
+        // rooftop props (AC units, water tanks, spire, mast)
         const pc = 1 + (Math.random() * 3 | 0);
         for (let i = 0; i < pc && propIdx < MAX_PROPS; i++) {
           const spire = i === 0 && h > 120 && Math.random() > 0.45;
-          const pw = spire ? 1.6 : 3 + Math.random() * 5;
-          const ph = spire ? 14 + Math.random() * 22 : 2 + Math.random() * 4;
-          const pd = spire ? 1.6 : 3 + Math.random() * 5;
+          const tank = !spire && Math.random() < 0.32;
+          const pw = spire ? 1.6 : tank ? 3.4 : 3 + Math.random() * 5;
+          const ph = spire ? 14 + Math.random() * 22 : tank ? 2.8 : 2 + Math.random() * 4;
+          const pd = spire ? 1.6 : tank ? 3.4 : 3 + Math.random() * 5;
           const topW = w * 0.5 * 0.72;
           const prop: Prop = {
             b: b.id, alive: true,
@@ -732,6 +830,7 @@ export class City {
           this.props.push(prop);
           b.props.push(propIdx);
           propIdx++;
+          if (tank) this.waterTanks++;
         }
 
         this.buildings.push(b);
@@ -741,6 +840,9 @@ export class City {
         else this.cellMap.set(key, [b.id]);
       }
     }
+
+    // ---- neon shop signs on street-level facades (storefronts) ----
+    this.buildSigns();
 
     // park unused instances
     for (let mi = 0; mi < FACADE_STYLES; mi++) {
@@ -766,12 +868,92 @@ export class City {
   }
 
   /** window lights: 0 day … 1 night (engine feeds weather.out.night) */
+  /** neon street-level shop signs (4 Persian variants) on storefront facades */
+  private buildSigns(): void {
+    const texts: [string, string, string][] = [
+      ["فروشگاه", "#ff5f6e", "#ffd23f"],
+      ["کافه", "#2ee6ff", "#9fd8ff"],
+      ["هتل", "#ffd23f", "#ff9a3c"],
+      ["داروخانه", "#41e8a0", "#d4ffe9"],
+    ];
+    // eligible: brick walk-ups (storefront row) + some commercial bands
+    const spots: { x: number; y: number; z: number; ry: number; b: number }[] = [];
+    for (const b of this.buildings) {
+      if (b.h > 110) continue;
+      const isShop = b.slabs.length > 0 && this.slabs[b.slabs[0]].mi === 3;
+      const isCom = b.slabs.length > 0 && this.slabs[b.slabs[0]].mi === 1;
+      const isOffice = b.slabs.length > 0 && this.slabs[b.slabs[0]].mi === 2;
+      if (!isShop && !(isCom && Math.random() < 0.4) && !(isOffice && Math.random() < 0.5)) continue;
+      if (Math.random() < 0.25) continue;
+      // facade side facing a street (roads run between cells)
+      const axisX = Math.random() > 0.5;
+      const sg = Math.random() > 0.5 ? 1 : -1;
+      const y = 5.4 + Math.random() * 1.2;
+      spots.push(
+        axisX
+          ? { x: b.x + sg * (b.w / 2 + 0.4), y, z: b.z + (Math.random() - 0.5) * b.d * 0.5, ry: sg > 0 ? Math.PI / 2 : -Math.PI / 2, b: b.id }
+          : { x: b.x + (Math.random() - 0.5) * b.w * 0.5, y, z: b.z + sg * (b.d / 2 + 0.4), ry: sg > 0 ? 0 : Math.PI, b: b.id },
+      );
+    }
+    const geo = new THREE.PlaneGeometry(4.6, 1.5);
+    _m.identity();
+    for (let v = 0; v < texts.length; v++) {
+      const [label, c1, c2] = texts[v];
+      const c = document.createElement("canvas");
+      c.width = 256; c.height = 84;
+      const g = c.getContext("2d")!;
+      g.fillStyle = "#0a0e18";
+      g.fillRect(0, 0, 256, 84);
+      // neon frame + text glow
+      g.strokeStyle = c1;
+      g.lineWidth = 5;
+      g.strokeRect(7, 7, 242, 70);
+      g.shadowColor = c1;
+      g.shadowBlur = 16;
+      g.font = "bold 40px Tahoma, sans-serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.fillStyle = c2;
+      g.fillText(label, 128, 44);
+      g.shadowBlur = 0;
+      g.fillStyle = c1;
+      g.fillRect(0, 0, 256, 5);
+      g.fillRect(0, 79, 256, 5);
+      const tex = mkTex(c);
+      tex.repeat.set(1, 1);
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex, emissiveMap: tex, emissive: new THREE.Color(0xffffff),
+        emissiveIntensity: 0.22, side: THREE.DoubleSide, roughness: 0.6,
+      });
+      this.signMats.push(mat);
+      // this variant's instances (round-robin over the spots)
+      const own = spots.filter((_, i) => i % texts.length === v);
+      const mesh = new THREE.InstancedMesh(geo, mat, Math.max(1, own.length));
+      const owners: number[] = [];
+      for (let i = 0; i < own.length; i++) {
+        const sp = own[i];
+        _m.makeTranslation(sp.x, sp.y, sp.z);
+        const rot = new THREE.Matrix4().makeRotationY(sp.ry);
+        _m.multiply(rot);
+        mesh.setMatrixAt(i, _m);
+        owners.push(sp.b);
+      }
+      if (own.length === 0) mesh.count = 0;
+      mesh.instanceMatrix.needsUpdate = true;
+      this.group.add(mesh);
+      this.signMeshes.push(mesh);
+      this.signOwners.push(owners);
+      this.signPos.push(own);
+    }
+  }
+
   setNight(n: number): void {
     if (Math.abs(n - this.lastNight) < 0.03) return;
     this.lastNight = n;
     for (const style of this.facadeStyles) {
       style.mat.emissiveIntensity = 0.02 + n * style.emissiveNight;
     }
+    for (const sm of this.signMats) sm.emissiveIntensity = 0.22 + n * 1.45;
   }
 
   /** real sun shadows (high/ultra quality) */
@@ -816,6 +998,27 @@ export class City {
       this.propMesh.setMatrixAt(i, _m);
     }
     this.propMesh.instanceMatrix.needsUpdate = true;
+    // neon signs follow their building (hide when demolished, back on rebuild)
+    for (let v = 0; v < this.signMeshes.length; v++) {
+      const mesh = this.signMeshes[v];
+      const owners = this.signOwners[v];
+      const pos = this.signPos[v];
+      let changed = false;
+      for (let i = 0; i < owners.length; i++) {
+        const b = this.buildings[owners[i]];
+        if (!b || !b.alive) {
+          _m.makeScale(0, 0, 0);
+          mesh.setMatrixAt(i, _m);
+          changed = true;
+        } else {
+          const sp = pos[i];
+          _m.makeTranslation(sp.x, sp.y, sp.z);
+          _m.multiply(new THREE.Matrix4().makeRotationY(sp.ry));
+          mesh.setMatrixAt(i, _m);
+        }
+      }
+      if (changed || mesh.instanceMatrix.needsUpdate) mesh.instanceMatrix.needsUpdate = true;
+    }
   }
 
   /* ---------- queries ---------- */

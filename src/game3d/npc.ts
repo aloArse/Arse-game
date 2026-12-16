@@ -18,7 +18,8 @@ export type NpcRole = "civilian" | "cop" | "firefighter" | "soldier";
 type NpcState =
   | "walk" | "idle" | "phone" | "talk" | "sit" | "flee"
   | "patrol" | "investigate" | "aim" | "radio"
-  | "respond" | "spray" | "guard" | "fire";
+  | "respond" | "spray" | "guard" | "fire"
+  | "cross" | "gawk";
 
 interface Limbs {
   hips?: THREE.Group;
@@ -51,6 +52,12 @@ export interface Npc {
   talkPartner?: Npc;
   fireT: number;       // soldier/firefighter action cooldown
   radioT: number;
+  cx: number; cz: number;    // crosswalk target
+  lastAxis: 0 | 1;     // axis of the last walked leg (for shop drift)
+  legAxis: 0 | 1;      // travel axis of the CURRENT path leg (set at leg start)
+  loiterOn: boolean;   // idling at a plaza hangout corner
+  loiterWalk: boolean; // currently walking to the hangout corner
+  loiterX: number; loiterZ: number;
   lodLevel: number;    // 0 full · 1 reduced · 2 far
   lodSkip: number;     // frame skip counter
   limbs: Limbs;
@@ -250,6 +257,8 @@ function buildHuman(role: NpcRole, female: boolean): { group: THREE.Group; limbs
 
 export interface NpcCtx {
   heroPos: THREE.Vector3;
+  /** current traffic-light phase (0/1 = X green, 2/3 = Z green) */
+  lightPhase: number;
   /** nearest live enemy to a point, or null */
   nearestEnemy(x: number, z: number, maxDist: number): THREE.Vector3 | null;
   /** active fire positions (city rubble fires) */
@@ -270,10 +279,20 @@ export class NpcSystem {
 
   constructor(scene: THREE.Scene, quality: number, cityHalf: number, cell: number) {
     this.g = buildGraph(cityHalf, cell);
-    const nCiv = Math.round(38 * quality);
+    const nCiv = Math.round(52 * quality);
     const nCops = Math.round(6 * quality);
     const nFire = Math.round(4 * quality);
     const nSold = Math.round(6 * quality);
+    // a dozen popular plazas (mid-grid intersections) where crowds gather
+    const mid = Math.floor(this.g.n / 2);
+    for (let k = 0; k < 8; k++) {
+      this.plazas.push({
+        i: clamp(mid + Math.round(rand(-2, 2)), 1, this.g.n - 2),
+        j: clamp(mid + Math.round(rand(-2, 2)), 1, this.g.n - 2),
+        ci: Math.random() > 0.5 ? 1 : -1,
+        cj: Math.random() > 0.5 ? 1 : -1,
+      });
+    }
     this.spawnRole("civilian", nCiv);
     this.spawnRole("cop", nCops);
     this.spawnRole("firefighter", nFire);
@@ -302,6 +321,8 @@ export class NpcSystem {
         alarm: 0, threatX: 0, threatZ: 0, incidentX: 0, incidentZ: 0,
         side, height, skinTone, hairColor,
         fireT: rand(0, 2), radioT: rand(0, 8),
+        cx: 0, cz: 0, lastAxis: Math.random() > 0.5 ? 0 : 1,
+        legAxis: 0, loiterOn: false, loiterWalk: false, loiterX: 0, loiterZ: 0,
         lodLevel: 0, lodSkip: 0,
         limbs,
       };
@@ -311,23 +332,32 @@ export class NpcSystem {
     }
   }
 
+  /** popular plazas civilians drift toward (groups + conversations form there) */
+  private plazas: { i: number; j: number; ci: number; cj: number }[] = [];
+
   /** pick a fresh destination + BFS path along sidewalks */
   private newDestination(npc: Npc): void {
     const n = this.g.n;
     const ai = clamp(Math.round((npc.x - this.g.roads[0]) / NPC_CELL), 0, n - 1);
     const aj = clamp(Math.round((npc.z - this.g.roads[0]) / NPC_CELL), 0, n - 1);
     let bi = ai, bj = aj;
-    for (let tries = 0; tries < 6; tries++) {
-      bi = clamp(ai + Math.round(rand(-4, 4)), 0, n - 1);
-      bj = clamp(aj + Math.round(rand(-4, 4)), 0, n - 1);
-      if (bi !== ai || bj !== aj) break;
+    // 35%: head for a popular plaza node → crowds, pairs, street life
+    if (npc.role === "civilian" && this.plazas.length && Math.random() < 0.45) {
+      const pl = this.plazas[Math.floor(Math.random() * this.plazas.length)];
+      if (Math.abs(pl.i - ai) + Math.abs(pl.j - aj) > 1) { bi = pl.i; bj = pl.j; }
+    }
+    for (let tries = 0; tries < 6 && (bi === ai && bj === aj); tries++) {
+      bi = clamp(ai + Math.round(rand(-2, 2)), 0, n - 1);
+      bj = clamp(aj + Math.round(rand(-2, 2)), 0, n - 1);
     }
     npc.path = findPath(this.g, ai, aj, bi, bj);
     npc.pathI = 0;
-    if (!npc.path.length) { npc.state = "idle"; npc.stateT = rand(2, 6); }
-    else if (npc.role === "civilian") npc.state = "walk";
-    else if (npc.role === "cop") npc.state = "patrol";
-    else if (npc.role === "firefighter") npc.state = "idle";
+    if (!npc.path.length) { npc.state = "idle"; npc.stateT = rand(5, 12); }
+    else {
+      npc.legAxis = Math.abs(npc.path[0].x - npc.x) > Math.abs(npc.path[0].z - npc.z) ? 0 : 1;
+      if (npc.role === "civilian") npc.state = "walk";
+      else if (npc.role === "cop") npc.state = "patrol";
+    }
   }
 
   /** scare civilians near a world position (explosions, hero landings) */
@@ -366,6 +396,7 @@ export class NpcSystem {
       const bj = clamp(Math.round((z - this.g.roads[0]) / NPC_CELL), 0, nn - 1);
       n.path = findPath(this.g, ai, aj, bi, bj);
       n.pathI = 0;
+      if (n.path.length) n.legAxis = Math.abs(n.path[0].x - n.x) > Math.abs(n.path[0].z - n.z) ? 0 : 1;
     }
   }
 
@@ -383,8 +414,86 @@ export class NpcSystem {
     }
   }
 
+  /** pair a civilian with a nearby idle/talking civilian for a conversation */
+  private tryPairTalk(n: Npc, promote = false): void {
+    if (n.talkPartner) return;
+    let best: Npc | null = null;
+    let bd = 14;
+    for (const m of this.npcs) {
+      if (m === n || m.role !== "civilian") continue;
+      if (m.state !== "idle" && m.state !== "phone" && m.state !== "talk") continue;
+      if (m.talkPartner && m.talkPartner !== n) continue;
+      const d = Math.hypot(m.x - n.x, m.z - n.z);
+      if (d < bd) { bd = d; best = m; }
+    }
+    if (!best) return;
+    n.talkPartner = best;
+    best.talkPartner = n;
+    if (promote && best.state !== "talk") { best.state = "talk"; best.stateT = rand(6, 11); }
+    // face each other
+    n.dir = Math.atan2(best.x - n.x, best.z - n.z);
+    best.dir = Math.atan2(n.x - best.x, n.z - best.z);
+  }
+
+  /** start crossing the road we're walking beside (toward the other sidewalk) */
+  private startCross(n: Npc, phase: number): boolean {
+    // cars driving on this road use axis = lastAxis; cross while they are stopped
+    const carsGreen = n.lastAxis === 0 ? (phase === 0 || phase === 1) : (phase === 2 || phase === 3);
+    if (carsGreen) return false; // traffic has priority — try again later
+    // nearest road centerline on the walking-perpendicular axis
+    if (n.lastAxis === 0) {
+      // walking along X → the road is a Z line: mirror z across it
+      const roadZ = this.nearestRoad(n.z);
+      n.cx = n.x + rand(-2.5, 2.5);
+      n.cz = 2 * roadZ - n.z;
+    } else {
+      const roadX = this.nearestRoad(n.x);
+      n.cx = 2 * roadX - n.x;
+      n.cz = n.z + rand(-2.5, 2.5);
+    }
+    n.state = "cross";
+    n.stateT = 9; // safety timeout
+    return true;
+  }
+
+  private nearestRoad(v: number): number {
+    let best = this.g.roads[0];
+    let bd = 1e9;
+    for (const r of this.g.roads) {
+      const d = Math.abs(v - r);
+      if (d < bd) { bd = d; best = r; }
+    }
+    return best;
+  }
+
+  private pairT = 0;
+  /** global pairing pass: nearby idle civilians form visible conversation groups */
+  private pairPass(): void {
+    const free = this.npcs.filter(
+      (n) => n.role === "civilian" && !n.talkPartner && (n.state === "idle" || n.state === "phone" || n.state === "talk"),
+    );
+    for (let i = 0; i < free.length; i++) {
+      const a = free[i];
+      if (a.talkPartner) continue;
+      for (let j = i + 1; j < free.length; j++) {
+        const b = free[j];
+        if (b.talkPartner) continue;
+        if (Math.hypot(a.x - b.x, a.z - b.z) > 18) continue;
+        a.talkPartner = b;
+        b.talkPartner = a;
+        if (a.state !== "talk") { a.state = "talk"; a.stateT = rand(7, 13); }
+        if (b.state !== "talk") { b.state = "talk"; b.stateT = rand(7, 13); }
+        a.dir = Math.atan2(b.x - a.x, b.z - a.z);
+        b.dir = Math.atan2(a.x - b.x, a.z - b.z);
+        break;
+      }
+    }
+  }
+
   update(dt: number, ctx: NpcCtx): void {
     this.frame++;
+    this.pairT -= dt;
+    if (this.pairT <= 0) { this.pairT = 2; this.pairPass(); }
     const hero = ctx.heroPos;
     // siren loudness: emergency responders near the hero
     let siren = 0, pan = 0;
@@ -414,10 +523,18 @@ export class NpcSystem {
       const step = n.lodLevel === 2 ? dt * 4 : n.lodLevel === 1 ? dt * 2 : dt;
 
       // ---- hero presence scares civilians ----
-      if (n.role === "civilian" && dHero < 14 && hero.y < 10 && n.state !== "flee") {
+      if (n.role === "civilian" && dHero < 14 && hero.y < 10 && n.state !== "flee" && n.state !== "gawk") {
         n.alarm = Math.max(n.alarm, 3);
         n.threatX = hero.x; n.threatZ = hero.z;
         n.state = "flee";
+      }
+      // ---- a flying superhero stops pedestrians in their tracks ----
+      if (
+        n.role === "civilian" && hero.y > 16 && dHero < 60 &&
+        (n.state === "walk" || n.state === "idle" || n.state === "phone" || n.state === "talk" || n.state === "cross")
+      ) {
+        n.state = "gawk";
+        n.stateT = rand(3.5, 8);
       }
 
       // ---- state machine ----
@@ -451,24 +568,64 @@ export class NpcSystem {
                 n.stateT = rand(9, 14);
               }
             } else if (n.state === "walk") {
+              // arrived at the destination — maybe a plaza hangout corner
+              const last = n.path[n.path.length - 1];
+              if (n.loiterWalk) {
+                // reached the hangout corner: settle into an idle activity here
+                n.loiterWalk = false;
+                const r = Math.random();
+                n.state = r < 0.4 ? "idle" : r < 0.6 ? "phone" : "talk";
+                n.stateT = rand(10, 20);
+                break;
+              }
+              n.loiterOn = false;
+              if (last) {
+                const ni = clamp(Math.round((last.x - this.g.roads[0]) / NPC_CELL), 0, this.g.n - 1);
+                const nj = clamp(Math.round((last.z - this.g.roads[0]) / NPC_CELL), 0, this.g.n - 1);
+                const pl = this.plazas.find((p) => Math.abs(p.i - ni) <= 1 && Math.abs(p.j - nj) <= 1);
+                if (pl) {
+                  n.loiterOn = true;
+                  n.loiterWalk = true;
+                  n.loiterX = this.g.nodeX(pl.i) + pl.ci * 11.5;
+                  n.loiterZ = this.g.nodeZ(pl.j) + pl.cj * 11.5;
+                  // walk to the hangout corner first, then idle there
+                  n.state = "walk";
+                  n.path = [{ x: n.loiterX, z: n.loiterZ }];
+                  n.pathI = 0;
+                  n.legAxis = Math.abs(n.loiterX - n.x) > Math.abs(n.loiterZ - n.z) ? 0 : 1;
+                  n.stateT = 0;
+                  break;
+                }
+              }
               // pick an idle activity
               const r = Math.random();
-              n.state = r < 0.3 ? "idle" : r < 0.5 ? "phone" : r < 0.62 ? "talk" : "idle";
-              n.stateT = rand(3, 9);
+              n.state = r < 0.28 ? "idle" : r < 0.46 ? "phone" : r < 0.66 ? "talk" : "idle";
+              n.stateT = rand(5, 12);
             } else this.newDestination(n);
             break;
           }
           const dx = tgt.x - n.x, dz = tgt.z - n.z;
           const d = Math.hypot(dx, dz);
-          if (d < 2) {
+          n.lastAxis = n.legAxis;
+          // arrival measured ALONG the leg axis: the 9.5 m sidewalk offset
+          // lives on the perpendicular axis and never counts against arrival.
+          const alongDist = n.legAxis === 0 ? Math.abs(dx) : Math.abs(dz);
+          if (alongDist < 2) {
             n.pathI++;
+            const nxt = n.path[n.pathI];
+            if (nxt) n.legAxis = Math.abs(nxt.x - tgt.x) > Math.abs(nxt.z - tgt.z) ? 0 : 1;
             // sidewalk side for the next leg
             n.side = Math.random() > 0.5 ? 1 : -1;
+            // chance to cross the street at the intersection
+            if (n.role === "civilian" && n.state === "walk" && Math.random() < 0.3) {
+              this.startCross(n, ctx.lightPhase);
+              break;
+            }
             break;
           }
           n.speed = n.baseSpeed * (n.state === "investigate" || n.state === "respond" ? 2.1 : 1);
           // walk along the sidewalk edge of the current road
-          const alongX = Math.abs(dx) > Math.abs(dz);
+          const alongX = n.legAxis === 0;
           const lane = alongX ? tgt.z + n.side * 9.5 : tgt.x + n.side * 9.5;
           const ux = dx / d, uz = dz / d;
           n.x += ux * n.speed * step;
@@ -494,18 +651,92 @@ export class NpcSystem {
             // hold a forearm to the head
             if (n.limbs.phoneArm) n.limbs.phoneArm.rotation.x = -2.1;
           }
-          if (n.state === "talk" && n.limbs.armL) {
-            n.limbs.armL.rotation.x = -0.7 + Math.sin(n.phase * 1.4) * 0.25;
+          if (n.state === "talk") {
+            // find (or animate) a conversation partner
+            if (!n.talkPartner || n.talkPartner.talkPartner !== n) {
+              n.talkPartner = undefined;
+              if (n.lodLevel === 0) this.tryPairTalk(n);
+            }
+            if (n.talkPartner) {
+              const p = n.talkPartner;
+              n.dir = Math.atan2(p.x - n.x, p.z - n.z);
+              if (n.limbs.armL) n.limbs.armL.rotation.x = -0.55 + Math.sin(n.phase * 1.5) * 0.3;
+              if (n.limbs.armR) n.limbs.armR.rotation.x = -0.35 + Math.cos(n.phase * 1.1) * 0.25;
+              if (n.limbs.head) n.limbs.head.rotation.x = Math.sin(n.phase * 0.8) * 0.06; // nod
+            } else if (n.limbs.armL) {
+              n.limbs.armL.rotation.x = -0.7 + Math.sin(n.phase * 1.4) * 0.25;
+            }
+          } else if (n.state === "idle" && n.role === "civilian") {
+            // plaza hangout drift gathers idlers at one corner (groups form)
+            if (n.loiterOn) {
+              const dx = n.loiterX - n.x, dz = n.loiterZ - n.z;
+              const dd = Math.hypot(dx, dz);
+              if (dd > 1.5) {
+                n.x += (dx / dd) * 0.6 * step;
+                n.z += (dz / dd) * 0.6 * step;
+                n.dir = Math.atan2(dx, dz);
+              }
+            } else {
+              // window-shopping drift toward the building line (reads as "near shops")
+              const perp = n.lastAxis === 0 ? 1 : 0;
+              const road = this.nearestRoad(perp === 1 ? n.z : n.x);
+              const want = road + n.side * 11.3;
+              const cur = perp === 1 ? n.z : n.x;
+              const dd = want - cur;
+              if (Math.abs(dd) > 0.25) {
+                const mv = Math.sign(dd) * Math.min(Math.abs(dd), 0.4 * step);
+                if (perp === 1) n.z += mv; else n.x += mv;
+              }
+            }
           }
           n.phase += step * 1.6;
           if (n.stateT <= 0) {
             if (n.limbs.phoneArm) n.limbs.phoneArm.rotation.x = 0;
             if (n.limbs.armL) n.limbs.armL.rotation.x = 0;
+            if (n.limbs.armR) n.limbs.armR.rotation.x = 0;
+            if (n.talkPartner) { n.talkPartner.talkPartner = undefined; n.talkPartner = undefined; }
             if (n.role === "cop" && n.state === "radio") {
               const en = ctx.nearestEnemy(n.x, n.z, 60);
               if (en) { n.state = "aim"; n.stateT = 14; break; }
             }
             this.newDestination(n);
+          }
+          break;
+        }
+        case "cross": {
+          // crosswalk: brisk walk to the mirrored sidewalk point
+          const dx = n.cx - n.x, dz = n.cz - n.z;
+          const d = Math.hypot(dx, dz);
+          if (n.alarm > 0) { n.state = "flee"; break; } // danger overrides
+          n.speed = n.baseSpeed * 1.45;
+          if (d > 1.2) {
+            n.x += (dx / d) * n.speed * step;
+            n.z += (dz / d) * n.speed * step;
+            n.dir = Math.atan2(dx, dz);
+            n.phase += step * 9;
+          } else {
+            // reached the far sidewalk — resume
+            n.side = -n.side;
+            if (n.path.length && n.pathI < n.path.length) n.state = "walk";
+            else { n.state = "idle"; n.stateT = rand(2, 5); }
+          }
+          n.stateT -= step;
+          if (n.stateT <= 0) { n.state = "walk"; this.newDestination(n); }
+          break;
+        }
+        case "gawk": {
+          // watching the superhero fly: stop, look up, point
+          n.speed = 0;
+          n.stateT -= step;
+          n.dir = Math.atan2(hero.x - n.x, hero.z - n.z);
+          if (n.limbs.head) n.limbs.head.rotation.x = -0.62;
+          if (n.limbs.armR) n.limbs.armR.rotation.x = -2.35 + Math.sin(n.phase * 1.3) * 0.08;
+          n.phase += step * 1.4;
+          if (n.stateT <= 0 || hero.y < 8) {
+            if (n.limbs.head) n.limbs.head.rotation.x = 0;
+            if (n.limbs.armR) n.limbs.armR.rotation.x = 0;
+            if (hero.y < 8 && dHero < 14) { n.state = "flee"; n.alarm = Math.max(n.alarm, 3); }
+            else { n.state = "idle"; n.stateT = rand(1.5, 4); }
           }
           break;
         }
@@ -573,6 +804,15 @@ export class NpcSystem {
           }
           break;
         }
+      }
+
+      // leaving conversation/gawk cleanly
+      if (n.state !== "talk" && n.talkPartner) {
+        if (n.talkPartner.talkPartner === n) n.talkPartner.talkPartner = undefined;
+        n.talkPartner = undefined;
+      }
+      if (n.state !== "gawk" && n.state !== "talk" && n.limbs.head && n.limbs.head.rotation.x < -0.3) {
+        n.limbs.head.rotation.x = 0;
       }
 
       // ---- keep in bounds ----

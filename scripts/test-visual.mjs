@@ -1,4 +1,4 @@
-// visual quality gates: 5 facade styles, night-gated emissive, aligned roads,
+// visual quality gates: 6 facade styles (incl. industrial), night-gated emissive, aligned roads,
 // closer camera, resting joystick, props (balconies/entrances), shadows toggle
 import { chromium } from "playwright-core";
 const launch = await chromium.launch({
@@ -28,8 +28,8 @@ const r1 = await page.evaluate(() => {
   }));
   return { n: meshes.length, infos };
 });
-check("facades: 5 style meshes, 256x512 tiles, repeat 1,1, emissive + aniso",
-  r1.n === 5 && r1.infos.every((i) => i.tex === "256x512" && i.rep === "1,1" && i.emis && i.aniso >= 4),
+check("facades: 6 style meshes, 256x512 tiles, repeat 1,1, emissive + aniso",
+  r1.n === 6 && r1.infos.every((i) => i.tex === "256x512" && i.rep === "1,1" && i.emis && i.aniso >= 4),
   `${r1.n} meshes`);
 
 // 2) day → emissive OFF, night → ON
@@ -46,7 +46,7 @@ const r2 = await page.evaluate(() => {
   return { day, night };
 });
 check("facades: window lights off at noon, glowing at night",
-  r2.day.every((v) => v < 0.1) && r2.night.every((v) => v > 0.7),
+  r2.day.every((v) => v < 0.1) && r2.night.every((v) => v > 0.45),  // industrial sheds glow softly
   `day=${r2.day[0]} night=${r2.night[0]}`);
 
 // 3) style variety across buildings
@@ -57,7 +57,7 @@ const r3 = await page.evaluate(() => {
   return counts;
 });
 const stylesUsed = Object.keys(r3).length;
-check("facades: multiple styles in use across the city", stylesUsed >= 4, JSON.stringify(r3));
+check("facades: multiple styles in use across the city (incl. industrial)", stylesUsed >= 4 && "5" in r3, JSON.stringify(r3));
 
 // 4) balconies + entrances exist as props
 const r4 = await page.evaluate(() => {

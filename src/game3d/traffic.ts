@@ -9,8 +9,9 @@
 import * as THREE from "three";
 
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
+const rand = (a: number, b: number): number => a + Math.random() * (b - a);
 
-export type VKind = "sedan" | "taxi" | "bus" | "truck" | "police" | "ambulance" | "firetruck" | "parked";
+export type VKind = "sedan" | "taxi" | "bus" | "truck" | "moto" | "police" | "ambulance" | "firetruck" | "parked";
 
 export interface Car {
   mesh: THREE.Group;
@@ -27,6 +28,8 @@ export interface Car {
   parkT: number;        // time left parked at the incident
   lightbar?: { a: THREE.Mesh; b: THREE.Mesh };
   homeT: number;        // original t (return point after dispatch)
+  turnAt: number | null; // upcoming intersection coordinate where this car will turn
+  turnCd: number;       // cooldown after a turn (no immediate re-turn)
 }
 
 interface Ped {
@@ -73,6 +76,65 @@ function buildVehicle(kind: VKind): { group: THREE.Group; lightbar?: { a: THREE.
   if (kind === "police") color = "#1c2438";
   if (kind === "ambulance") color = "#e8ecf2";
   if (kind === "firetruck") color = "#c22a1e";
+
+  if (kind === "moto") {
+    // ---- motorcycle: slim fairing + rider (articulated lean) ----
+    L = 2.3; W = 0.9; H = 1.0; cabinL = 0;
+    const cBody = new THREE.Mesh(
+      new THREE.BoxGeometry(1.5, 0.55, 0.5),
+      new THREE.MeshStandardMaterial({ color: Math.random() < 0.5 ? 0xc22a1e : 0x2277cc, roughness: 0.3, metalness: 0.5 }),
+    );
+    cBody.position.y = 0.82;
+    g.add(cBody);
+    const tank = new THREE.Mesh(
+      new THREE.BoxGeometry(0.6, 0.3, 0.44),
+      new THREE.MeshStandardMaterial({ color: 0x181a20, roughness: 0.35, metalness: 0.4 }),
+    );
+    tank.position.set(0.15, 1.05, 0);
+    g.add(tank);
+    const bars = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.5, 0.62),
+      new THREE.MeshStandardMaterial({ color: 0x22262e, metalness: 0.5, roughness: 0.4 }),
+    );
+    bars.position.set(0.75, 1.25, 0);
+    g.add(bars);
+    // rider
+    const rider = new THREE.Group();
+    const rMat = new THREE.MeshStandardMaterial({ color: [0x2a3040, 0x50442e, 0x384860][Math.floor(Math.random() * 3)], roughness: 0.85 });
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.19, 0.36, 4, 8), rMat);
+    torso.position.set(-0.28, 1.35, 0);
+    torso.rotation.x = 0.5; // leaning forward
+    rider.add(torso);
+    const helmet = new THREE.Mesh(
+      new THREE.SphereGeometry(0.16, 10, 8),
+      new THREE.MeshStandardMaterial({ color: 0xe8e2d4, roughness: 0.25, metalness: 0.1 }),
+    );
+    helmet.position.set(0.18, 1.62, 0);
+    rider.add(helmet);
+    for (const la of [0.14, -0.14]) {
+      const leg = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.3, 3, 6), rMat);
+      leg.position.set(-0.15, 0.85, la * 1.6);
+      leg.rotation.x = 1.1;
+      rider.add(leg);
+    }
+    g.add(rider);
+    // headlights + wheels, then return (skip car path)
+    const mh = new THREE.Mesh(new THREE.SphereGeometry(0.09, 6, 5), new THREE.MeshBasicMaterial({ color: 0xfff2c8 }));
+    mh.position.set(0.98, 0.95, 0);
+    g.add(mh);
+    const mt = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 0.3), new THREE.MeshBasicMaterial({ color: 0xff3a3a }));
+    mt.position.set(-0.85, 0.9, 0);
+    g.add(mt);
+    const wgeo2 = new THREE.CylinderGeometry(0.34, 0.34, 0.14, 10);
+    const wmat2 = new THREE.MeshStandardMaterial({ color: 0x14161c, roughness: 0.9 });
+    for (const wx of [0.8, -0.8]) {
+      const w = new THREE.Mesh(wgeo2, wmat2);
+      w.rotation.x = Math.PI / 2;
+      w.position.set(wx, 0.34, 0);
+      g.add(w);
+    }
+    return { group: g };
+  }
 
   const tex = carTexture(color);
   const body = new THREE.Mesh(
@@ -168,10 +230,10 @@ export class Traffic {
 
     // ---- vehicle population: mix of civvy + emergency + parked ----
     const mix: VKind[] = [];
-    const nCars = Math.round(30 * quality);
+    const nCars = Math.round(34 * quality);
     for (let i = 0; i < nCars; i++) {
       const r = Math.random();
-      mix.push(r < 0.5 ? "sedan" : r < 0.68 ? "taxi" : r < 0.82 ? "bus" : "truck");
+      mix.push(r < 0.44 ? "sedan" : r < 0.6 ? "taxi" : r < 0.7 ? "bus" : r < 0.8 ? "truck" : "moto");
     }
     // responders cruise even when idle
     for (const k of ["police", "police", "ambulance", "firetruck"] as VKind[]) mix.push(k);
@@ -181,7 +243,7 @@ export class Traffic {
     for (let i = 0; i < nParked; i++) this.addCar(Math.random() < 0.8 ? "sedan" : "taxi", true);
 
     // ---- pedestrians (simple articulated walkers; the smart crowd lives in npc.ts) ----
-    const nPeds = Math.round(42 * quality);
+    const nPeds = Math.round(50 * quality);
     const shirt = [0xd94f6a, 0x4f9fd9, 0xd9c04f, 0x6ad98a, 0xc47fd0, 0xe08a50, 0x8ab6c4];
     for (let i = 0; i < nPeds; i++) {
       const g = new THREE.Group();
@@ -245,6 +307,7 @@ export class Traffic {
         speed: 0, t: axis === 0 ? group.position.x : group.position.z,
         alarm: 0, emergency: false, dispatched: false,
         targetX: 0, targetZ: 0, parkT: 0, lightbar, homeT: 0,
+        turnAt: null, turnCd: 0,
       });
       return;
     }
@@ -255,6 +318,7 @@ export class Traffic {
       mesh: group, kind, axis, dir, lane, speed, t,
       alarm: 0, emergency: false, dispatched: false,
       targetX: 0, targetZ: 0, parkT: 0, lightbar, homeT: t,
+      turnAt: null, turnCd: Math.random() * 6,
     });
   }
 
@@ -358,8 +422,37 @@ export class Traffic {
         c.alarm -= dt;
         c.speed = Math.min(34, c.speed + dt * 26);
       } else {
+        // ---- civilian turning: plan a turn at an intersection ahead ----
+        if (c.turnCd > 0) c.turnCd -= dt;
+        if (c.turnAt === null && c.turnCd <= 0 && Math.random() < dt * 0.09) {
+          const ahead = this.nextCrossRoad(c);
+          if (ahead !== null) c.turnAt = ahead;
+        }
+        if (c.turnAt !== null) {
+          const gap = (c.turnAt - c.t) * c.dir;
+          if (gap < 0) c.turnAt = null; // passed it (missed the light) — re-plan later
+          else if (gap < 4 && axisGreen(c.axis, this.lightPhase)) {
+            // execute the turn: swap onto the cross road
+            const cross = c.turnAt;
+            const oldLane = c.lane;
+            // bias the new direction so the lateral jump stays small (right turns)
+            const newDir: 1 | -1 = Math.random() < 0.7
+              ? (c.t < cross ? -1 : 1)
+              : Math.random() > 0.5 ? 1 : -1;
+            c.axis = c.axis === 0 ? 1 : 0;
+            c.dir = newDir;
+            c.lane = cross + (newDir > 0 ? 4.2 : -4.2);
+            c.t = oldLane;
+            c.turnAt = null;
+            c.turnCd = rand(7, 16);
+          } else if (gap < 26 && !axisGreen(c.axis, this.lightPhase)) {
+            // red ahead while planning to turn: cancel (handled by stop line anyway)
+            c.turnAt = null;
+          }
+        }
+
         // obey the traffic lights: stop before an intersection on red
-        let target = clamp(c.speed, 12, c.kind === "bus" || c.kind === "truck" ? 18 : 30);
+        let target = clamp(c.speed, 12, c.kind === "bus" || c.kind === "truck" ? 18 : c.kind === "moto" ? 34 : 30);
         if (!c.emergency) {
           const stopLine = this.nextStopLine(c);
           if (stopLine !== null) {
@@ -368,7 +461,16 @@ export class Traffic {
             else if (dist < 26) target = Math.min(target, 8);
           }
         }
+        // ---- collision avoidance: don't rear-end the car ahead in our lane ----
+        const leader = this.carAhead(c);
+        if (leader) {
+          const gap = leader.gap;
+          const closing = c.speed - (leader.car.speed || 0);
+          if (gap < 5) target = 0;
+          else target = Math.min(target, Math.max(0, (gap - 6) * 1.6 + Math.max(0, closing) * -0));
+        }
         c.speed += (target - c.speed) * dt * 2.4;
+        if (c.speed < 0.02) c.speed = 0;
       }
 
       if (c.speed > 0) c.t += c.dir * c.speed * dt;
@@ -429,6 +531,30 @@ export class Traffic {
         best = r - 6 * c.dir;
         break; // roads are sorted ascending; first match in direction is nearest
       }
+    }
+    return best;
+  }
+
+  /** nearest cross-road (perpendicular intersection) 12–120 m ahead, or null */
+  private nextCrossRoad(c: Car): number | null {
+    let best: number | null = null;
+    let bd = 1e9;
+    for (const r of this.roads) {
+      const gap = (r - c.t) * c.dir;
+      if (gap > 12 && gap < 120 && gap < bd) { bd = gap; best = r; }
+    }
+    return best;
+  }
+
+  /** closest vehicle ahead in the same lane (same road + direction) */
+  private carAhead(c: Car): { car: Car; gap: number } | null {
+    let best: { car: Car; gap: number } | null = null;
+    for (const o of this.cars) {
+      if (o === c) continue;
+      if (o.axis !== c.axis || o.dir !== c.dir) continue;
+      if (Math.abs(o.lane - c.lane) > 1) continue;
+      const gap = (o.t - c.t) * c.dir;
+      if (gap > 0 && (!best || gap < best.gap)) best = { car: o, gap };
     }
     return best;
   }

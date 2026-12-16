@@ -155,10 +155,10 @@ export default function Hud({ game, muted, onToggleMute, onOpenPanel }: {
             : "0 0 26px rgba(255,180,80,0.55), 0 2px 0 rgba(0,0,0,0.7)";
           msgEl.current.animate(
             [
-              { transform: "translate(-50%,-14px) scale(1.24)", opacity: 0, letterSpacing: "0.6em" },
-              { transform: "translate(-50%,0) scale(1)", opacity: 1, letterSpacing: "0.2em" },
+              { transform: "translate(-50%,-8px) scale(1.1)", opacity: 0 },
+              { transform: "translate(-50%,0) scale(1)", opacity: 1 },
             ],
-            { duration: 420, easing: "cubic-bezier(0.2,1.6,0.4,1)", fill: "forwards" },
+            { duration: 260, easing: "cubic-bezier(0.2,1.4,0.4,1)", fill: "forwards" },
           );
         } else if (!show) s.msg = "";
       }
@@ -348,7 +348,8 @@ export default function Hud({ game, muted, onToggleMute, onOpenPanel }: {
       {/* ---------- center message ---------- */}
       <div
         ref={msgEl}
-        className="absolute left-1/2 top-[20%] -translate-x-1/2 whitespace-nowrap text-center font-display text-[clamp(1rem,4.2vw,2.1rem)] tracking-[0.2em] opacity-0"
+        dir="auto"
+        className="absolute left-1/2 top-[calc(env(safe-area-inset-top)+13%)] -translate-x-1/2 max-w-[78vw] whitespace-normal text-center font-display text-[clamp(0.78rem,2.5vw,1.1rem)] leading-relaxed tracking-[0.04em] opacity-0 rounded-xl border border-white/10 bg-[rgba(8,10,18,0.62)] px-4 py-1.5 backdrop-blur-sm"
       />
 
       {/* ---------- cinematic boss-intro letterbox ---------- */}

@@ -6,6 +6,51 @@
 import * as THREE from "three";
 
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
+const rand = (a: number, b: number): number => a + Math.random() * (b - a);
+const _e = new THREE.Euler();
+const _q = new THREE.Quaternion();
+
+/** orange/white striped construction barrier texture */
+function barrierTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 128; c.height = 64;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#ff7a1e";
+  g.fillRect(0, 0, 128, 64);
+  g.fillStyle = "#f2f2f2";
+  for (let x = -20; x < 140; x += 32) {
+    g.beginPath();
+    g.moveTo(x, 0); g.lineTo(x + 18, 0); g.lineTo(x + 38, 64); g.lineTo(x + 20, 64);
+    g.closePath(); g.fill();
+  }
+  g.fillStyle = "rgba(20,24,32,0.25)";
+  g.fillRect(0, 50, 128, 6);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** street name plate texture (Persian) */
+function streetNameTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 256; c.height = 72;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#0f6b3a";
+  g.fillRect(0, 0, 256, 72);
+  g.strokeStyle = "#f2f2f2";
+  g.lineWidth = 4;
+  g.strokeRect(6, 6, 244, 60);
+  g.fillStyle = "#f2f2f2";
+  g.font = "bold 30px Tahoma, sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText("خیابان آرس", 128, 30);
+  g.font = "bold 20px Tahoma, sans-serif";
+  g.fillText("بلوار شهاب ↔", 128, 54);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
 
 /* ---------- procedural billboard ads ---------- */
 const AD_STYLES = 6;
@@ -51,6 +96,9 @@ export class Street {
   private signalLamps: { red: THREE.Mesh; green: THREE.Mesh }[] = [];
   private trees: { group: THREE.Group; phase: number }[] = [];
   private ads: THREE.Mesh[] = [];
+  private poolMats: THREE.MeshBasicMaterial[] = [];
+  /** public counts for QA/tests */
+  counts = { bikes: 0, flowerBeds: 0, flowers: 0, grass: 0, cones: 0, barriers: 0, fences: 0, streetSigns: 0, lampPools: 0 };
 
   constructor(scene: THREE.Scene, quality: number, cityHalf: number, cell: number) {
     const roads: number[] = [];
@@ -74,6 +122,7 @@ export class Street {
     const lampBulbs = new THREE.InstancedMesh(bulbGeo, bulbMat, nLamps);
     const m = new THREE.Matrix4();
     const q4 = new THREE.Quaternion();
+    const lampPos: { x: number; z: number }[] = [];
     for (let i = 0; i < nLamps; i++) {
       const ri = Math.floor(Math.random() * roads.length);
       const road = roads[ri];
@@ -88,6 +137,7 @@ export class Street {
       lampArms.setMatrixAt(i, m);
       m.compose(new THREE.Vector3(ax, 8.55, az), q4, new THREE.Vector3(1, 1, 1));
       lampBulbs.setMatrixAt(i, m);
+      lampPos.push({ x: ax, z: az });
     }
     this.group.add(lampPoles, lampArms, lampBulbs);
 
@@ -228,6 +278,177 @@ export class Street {
       this.trees.push({ group: g, phase: Math.random() * 9 });
     }
 
+    // ---- flower beds: dark planter + colored blooms (instanced, per-instance color) ----
+    const nBeds = Math.round(22 * q);
+    const bedGeo = new THREE.BoxGeometry(1.9, 0.42, 0.95);
+    const bedMat = new THREE.MeshStandardMaterial({ color: 0x4a3a30, roughness: 0.9 });
+    const beds = new THREE.InstancedMesh(bedGeo, bedMat, nBeds);
+    const bloomGeo = new THREE.SphereGeometry(0.15, 6, 5);
+    const bloomMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8 });
+    const blooms = new THREE.InstancedMesh(bloomGeo, bloomMat, nBeds * 3);
+    const bloomCol = new THREE.Color();
+    const FLOWER_COLORS = [0xff5f6e, 0xffd23f, 0xff9a3c, 0xe86ab0, 0xf2f2f2, 0xb04fd9];
+    for (let i = 0; i < nBeds; i++) {
+      const road = roads[Math.floor(Math.random() * roads.length)];
+      const along = (Math.random() - 0.5) * cityHalf * 1.7;
+      const side = 11.2 * (Math.random() > 0.5 ? 1 : -1);
+      const bx = Math.random() > 0.5 ? road + side : along;
+      const bz = bx === road + side ? along : road + side;
+      m.compose(new THREE.Vector3(bx, 0.21, bz), q4, new THREE.Vector3(1, 1, 1));
+      beds.setMatrixAt(i, m);
+      for (let f = 0; f < 3; f++) {
+        m.compose(
+          new THREE.Vector3(bx + (f - 1) * 0.55, 0.48, bz + (Math.random() - 0.5) * 0.4),
+          q4, new THREE.Vector3(1, 0.8 + Math.random() * 0.5, 1),
+        );
+        blooms.setMatrixAt(i * 3 + f, m);
+        bloomCol.setHex(FLOWER_COLORS[Math.floor(Math.random() * FLOWER_COLORS.length)]);
+        blooms.setColorAt(i * 3 + f, bloomCol);
+      }
+      this.counts.flowerBeds++; this.counts.flowers += 3;
+    }
+    this.group.add(beds, blooms);
+
+    // ---- grass patches near the tree line ----
+    const nGrass = Math.round(40 * q);
+    const grassGeo = new THREE.CircleGeometry(1.7, 8);
+    const grassMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+    const grass = new THREE.InstancedMesh(grassGeo, grassMat, nGrass);
+    for (let i = 0; i < nGrass; i++) {
+      const road = roads[Math.floor(Math.random() * roads.length)];
+      const along = (Math.random() - 0.5) * cityHalf * 1.7;
+      const side = 12.4 * (Math.random() > 0.5 ? 1 : -1);
+      const onX = Math.random() > 0.5;
+      const gx = onX ? along : road + side + rand(-2, 2);
+      const gz = onX ? road + side + rand(-2, 2) : along;
+      const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, Math.random() * Math.PI));
+      m.compose(new THREE.Vector3(gx, 0.04, gz), rot, new THREE.Vector3(1, 1, 1));
+      grass.setMatrixAt(i, m);
+      bloomCol.setHSL(0.29 + Math.random() * 0.05, 0.5 + Math.random() * 0.25, 0.28 + Math.random() * 0.14);
+      grass.setColorAt(i, bloomCol);
+      this.counts.grass++;
+    }
+    this.group.add(grass);
+
+    // ---- parked bicycles leaning near the curb ----
+    const nBikes = Math.round(18 * q);
+    const frameColors = [0xc22a1e, 0x2277cc, 0x2a2a2e, 0xe8c22a, 0x3a9a48];
+    for (let i = 0; i < nBikes; i++) {
+      const road = roads[Math.floor(Math.random() * roads.length)];
+      const along = (Math.random() - 0.5) * cityHalf * 1.6;
+      const side = 10.6 * (Math.random() > 0.5 ? 1 : -1);
+      const g = new THREE.Group();
+      const fm = new THREE.MeshStandardMaterial({ color: frameColors[i % frameColors.length], roughness: 0.4, metalness: 0.5 });
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.08, 0.08), fm);
+      frame.position.y = 0.62;
+      frame.rotation.z = 0.28; // top tube slope
+      g.add(frame);
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.5, 0.08), fm);
+      post.position.set(-0.5, 0.5, 0);
+      g.add(post);
+      const wgeo3 = new THREE.TorusGeometry(0.33, 0.045, 6, 14);
+      for (const wx of [0.48, -0.48]) {
+        const w = new THREE.Mesh(wgeo3, new THREE.MeshStandardMaterial({ color: 0x1a1a20, roughness: 0.9 }));
+        w.position.set(wx, 0.34, 0);
+        w.rotation.y = Math.PI / 2;
+        g.add(w);
+      }
+      const bars = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 0.5), fm);
+      bars.position.set(0.5, 0.82, 0);
+      g.add(bars);
+      g.position.set(Math.random() > 0.5 ? road + side : along, 0, Math.random() > 0.5 ? along : road + side);
+      g.rotation.y = Math.random() * Math.PI * 2;
+      g.rotation.z = 0.12; // leaning against the lamp post
+      this.group.add(g);
+      this.counts.bikes++;
+    }
+
+    // ---- construction sites: cones + barriers + fence panels ----
+    const nSites = Math.round(5 * q);
+    const coneGeo = new THREE.ConeGeometry(0.32, 0.75, 8);
+    const coneMat = new THREE.MeshStandardMaterial({ color: 0xff7a1e, roughness: 0.6 });
+    const cones = new THREE.InstancedMesh(coneGeo, coneMat, nSites * 6);
+    const barGeo = new THREE.BoxGeometry(2.3, 0.95, 0.22);
+    const barMat = new THREE.MeshStandardMaterial({ map: barrierTexture(), roughness: 0.7 });
+    const barriers = new THREE.InstancedMesh(barGeo, barMat, nSites * 2);
+    const fenceGeo = new THREE.BoxGeometry(3.1, 1.85, 0.07);
+    const fenceMat = new THREE.MeshStandardMaterial({ color: 0x9aa4ae, roughness: 0.5, metalness: 0.4, transparent: true, opacity: 0.55 });
+    const fences = new THREE.InstancedMesh(fenceGeo, fenceMat, nSites * 4);
+    let ci = 0, bi2 = 0, fi = 0;
+    for (let i = 0; i < nSites; i++) {
+      const road = roads[Math.floor(Math.random() * roads.length)];
+      const along = (Math.random() - 0.5) * cityHalf * 1.4;
+      const side = Math.random() > 0.5 ? 6.8 : -6.8; // on the road edge
+      const sx = Math.random() > 0.5 ? road + side : along;
+      const sz = sx === road + side ? along : road + side;
+      const alongX = sx === along;
+      for (let k = 0; k < 6; k++) {
+        const off = (k - 2.5) * 2.2;
+        m.compose(
+          new THREE.Vector3(alongX ? sx + off : sx, 0.38, alongX ? sz : sz + off),
+          q4, new THREE.Vector3(1, 1, 1),
+        );
+        cones.setMatrixAt(ci++, m);
+      }
+      for (let k = 0; k < 2; k++) {
+        const off = (k - 0.5) * 5;
+        _e.set(0, alongX ? 0 : Math.PI / 2, 0);
+        _q.setFromEuler(_e);
+        m.compose(new THREE.Vector3(alongX ? sx + off : sx + 1.2, 0.6, alongX ? sz + 1.2 : sz + off), _q, new THREE.Vector3(1, 1, 1));
+        barriers.setMatrixAt(bi2++, m);
+      }
+      for (let k = 0; k < 4; k++) {
+        const off = (k - 1.5) * 3.2;
+        _e.set(0, alongX ? 0 : Math.PI / 2, 0);
+        _q.setFromEuler(_e);
+        m.compose(new THREE.Vector3(alongX ? sx + off : sx - 2.6, 0.95, alongX ? sz - 2.6 : sz + off), _q, new THREE.Vector3(1, 1, 1));
+        fences.setMatrixAt(fi++, m);
+      }
+    }
+    this.group.add(cones, barriers, fences);
+    this.counts.cones = ci; this.counts.barriers = bi2; this.counts.fences = fi;
+
+    // ---- street name signs at intersections ----
+    const nSS = Math.round(16 * q);
+    const sspGeo = new THREE.CylinderGeometry(0.06, 0.08, 2.7, 6);
+    const sspoles = new THREE.InstancedMesh(sspGeo, poleMat, nSS);
+    const ssnTex = streetNameTexture();
+    const ssnMat = new THREE.MeshStandardMaterial({ map: ssnTex, roughness: 0.6, side: THREE.DoubleSide });
+    const ssnGeo = new THREE.BoxGeometry(1.55, 0.42, 0.07);
+    const ssigns = new THREE.InstancedMesh(ssnGeo, ssnMat, nSS * 2);
+    let ssi = 0;
+    for (let i = 0; i < nSS; i++) {
+      const a = roads[Math.floor(Math.random() * roads.length)];
+      const b2 = roads[Math.floor(Math.random() * roads.length)];
+      const corner = 10.9 * (Math.random() > 0.5 ? 1 : -1);
+      const px = a + corner, pz = b2 + corner * (Math.random() > 0.5 ? 1 : -1);
+      m.compose(new THREE.Vector3(px, 1.35, pz), q4, new THREE.Vector3(1, 1, 1));
+      sspoles.setMatrixAt(i, m);
+      for (const ry of [0, Math.PI / 2]) {
+        _e.set(0, ry, 0);
+        _q.setFromEuler(_e);
+        m.compose(new THREE.Vector3(px, 2.55, pz), _q, new THREE.Vector3(1, 1, 1));
+        ssigns.setMatrixAt(ssi++, m);
+      }
+    }
+    this.group.add(sspoles, ssigns);
+    this.counts.streetSigns = nSS;
+
+    // ---- night light pools under the street lamps ----
+    const poolGeo = new THREE.CircleGeometry(3.9, 12);
+    const poolMat = new THREE.MeshBasicMaterial({
+      color: 0xffdf9a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false,
+    });
+    this.poolMats.push(poolMat);
+    const pools = new THREE.InstancedMesh(poolGeo, poolMat, nLamps);
+    for (let i = 0; i < lampPos.length; i++) {
+      const rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0));
+      m.compose(new THREE.Vector3(lampPos[i].x, 0.06, lampPos[i].z), rot, new THREE.Vector3(1, 1, 1));
+      pools.setMatrixAt(i, m);
+    }
+    this.group.add(pools);
+    this.counts.lampPools = lampPos.length;
+
     scene.add(this.group);
   }
 
@@ -235,6 +456,7 @@ export class Street {
   setConditions(night: number, phase: number): void {
     const glow = clamp(night, 0, 1);
     for (const lm of this.lampMats) lm.emissiveIntensity = 0.1 + glow * 2.4;
+    for (const pm of this.poolMats) pm.opacity = glow * 0.17;
     for (const ad of this.ads) {
       const mat = ad.material as THREE.MeshStandardMaterial;
       mat.emissiveIntensity = 0.18 + glow * 0.75;

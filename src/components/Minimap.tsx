@@ -33,8 +33,8 @@ export default function Minimap({ game, size = 118 }: { game: Engine; size?: num
       const pz = (z: number): number => (z + CITY_HALF) * k * dpr;
 
       // road grid
-      g.strokeStyle = "rgba(120,150,210,0.10)";
-      g.lineWidth = dpr;
+      g.strokeStyle = "rgba(130,165,225,0.20)";
+      g.lineWidth = dpr * 1.25;
       for (let r = -CITY_HALF + CELL / 2; r < CITY_HALF; r += CELL) {
         g.beginPath(); g.moveTo(px(r), 0); g.lineTo(px(r), h); g.stroke();
         g.beginPath(); g.moveTo(0, pz(r)); g.lineTo(w, pz(r)); g.stroke();
@@ -106,6 +106,13 @@ export default function Minimap({ game, size = 118 }: { game: Engine; size?: num
       g.save();
       g.translate(hx, hz);
       g.rotate(-yaw + Math.PI);
+      // facing cone — makes the hero's direction instantly readable
+      g.fillStyle = "rgba(122,224,255,0.16)";
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.arc(0, 0, 16 * dpr, -Math.PI / 2 - 0.6, -Math.PI / 2 + 0.6);
+      g.closePath();
+      g.fill();
       g.fillStyle = "#7ae0ff";
       g.strokeStyle = "rgba(255,255,255,0.9)";
       g.lineWidth = dpr;

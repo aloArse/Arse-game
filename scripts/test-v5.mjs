@@ -308,7 +308,14 @@ const dragStick = async (dir) => {
 {
   const r = await page.evaluate(() => {
     const e = window.__engine;
-    const c0 = e.traffic.cars[0];
+    // track a car that is actually cruising (not parked / not at a red light)
+    const roads = [];
+    for (let rr = -741 + 78 / 2; rr <= 741; rr += 78) roads.push(rr);
+    const c0 = e.traffic.cars.find((c) => {
+      if (c.speed < 8) return false;
+      const nearest = roads.reduce((bd, rd) => Math.min(bd, Math.abs(rd - c.t)), 1e9);
+      return nearest > 12; // clear of intersections
+    }) || e.traffic.cars.find((c) => c.speed > 4) || e.traffic.cars[0];
     const p0 = { x: c0.mesh.position.x, z: c0.mesh.position.z };
     const ped = e.traffic.peds[0];
     const alarm0 = ped.alarm;
@@ -316,10 +323,15 @@ const dragStick = async (dir) => {
     return { ped: { alarm0, alarm1: ped.alarm }, car: p0, n: e.traffic.cars.length, np: e.traffic.peds.length };
   });
   await ff(2.5);
-  const r2 = await page.evaluate(() => {
-    const c = window.__engine.traffic.cars[0];
-    return { x: c.mesh.position.x, z: c.mesh.position.z };
-  });
+  const r2 = await page.evaluate((p0) => {
+    // find the car nearest the recorded start point (index may reorder)
+    let best = null, bd = 1e9;
+    for (const c of window.__engine.traffic.cars) {
+      const d = Math.hypot(c.mesh.position.x - p0.x, c.mesh.position.z - p0.z);
+      if (d < bd) { bd = d; best = c; }
+    }
+    return best ? { x: best.mesh.position.x, z: best.mesh.position.z } : { x: p0.x, z: p0.z };
+  }, r.car);
   const moved = Math.hypot(r2.x - r.car.x, r2.z - r.car.z);
   check("traffic: cars drive + panic spreads", moved > 2 && r.ped.alarm1 > r.ped.alarm0,
     `moved=${moved.toFixed(1)}m cars=${r.n} peds=${r.np}`);
