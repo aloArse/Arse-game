@@ -126,7 +126,8 @@ await keepalive();
 await page.evaluate(() => { window.__engine["en"] = 100; });
 const en0 = await page.evaluate(() => window.__engine["en"]);
 await page.keyboard.down("KeyV");
-await page.waitForTimeout(6000);
+await page.waitForTimeout(1500); // key registers
+await page.evaluate(() => window.__engine.fastForward(1.5)); // deterministic drain
 const v1 = await page.evaluate(() => ({ en: +window.__engine["en"].toFixed(1), beam: !!window.__engine["beam"]?.visible, eyeGlow: true }));
 await page.keyboard.up("KeyV");
 await page.waitForTimeout(2500);

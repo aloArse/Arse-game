@@ -97,6 +97,7 @@ export class Engine {
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private heroLight!: THREE.PointLight;
+  private fillLight!: THREE.PointLight;
   private shield!: THREE.Mesh;
   weather!: Weather;
   space!: SpaceLayer;
@@ -107,6 +108,7 @@ export class Engine {
   private fireCount = 0;
   /** auto-aim assist from settings */
   private autoAim = true;
+  private shadowsOn = false;
   /** XP progression */
   private xp = 0;
   private level = 1;
@@ -265,6 +267,8 @@ export class Engine {
 
     this.fx = new FX(this.scene);
     this.city = new City(this.scene);
+    this.city.setShadows(qualityProfile(settings.get().quality).shadows);
+    this.setShadows(qualityProfile(settings.get().quality).shadows);
     this.city.onRebuild = (b) => this.onCityRebuild(b);
     this.enemies = new Enemies(this.scene);
 
@@ -313,6 +317,16 @@ export class Engine {
     this.sunLight = new THREE.DirectionalLight(0xffc58a, 2.5);
     this.sunLight.position.set(-420, 190, -620);
     this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.left = -170;
+    this.sunLight.shadow.camera.right = 170;
+    this.sunLight.shadow.camera.top = 170;
+    this.sunLight.shadow.camera.bottom = -170;
+    this.sunLight.shadow.camera.near = 60;
+    this.sunLight.shadow.camera.far = 2400;
+    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.normalBias = 1.2;
 
     const rim = new THREE.DirectionalLight(0x6f8dff, 0.85);
     rim.position.set(380, 140, 520);
@@ -322,6 +336,8 @@ export class Engine {
 
     this.heroLight = new THREE.PointLight(0xffc06a, 0, 62, 2);
     this.scene.add(this.heroLight);
+    this.fillLight = new THREE.PointLight(0xbfd4ff, 14, 30, 2);
+    this.scene.add(this.fillLight);
   }
 
   private buildShield(): void {
@@ -569,8 +585,13 @@ export class Engine {
     });
     this.space.update(dt, this.camera.position, this.pos.y);
 
-    // sun & ambient follow the weather
+    // facade window lights: off by day, warm glow by night
+    this.city.setNight(this.weather.out.night * (1 - spaceFade * 0.9));
+
+    // sun & ambient follow the weather (shadow frustum tracks the hero)
     this.sunLight.position.copy(this.weather.sunDir).multiplyScalar(900).add(this.pos);
+    this.sunLight.target.position.copy(this.pos);
+    this.sunLight.target.updateMatrixWorld();
     this.sunLight.color.copy(this.weather.out.sunColor);
     this.sunLight.intensity = this.weather.out.sunI * 2.6;
     this.hemiLight.intensity = 0.5 + this.weather.out.ambI;
@@ -720,6 +741,9 @@ export class Engine {
 
     this.heroLight.position.copy(this.pos);
     this.heroLight.intensity = 0;
+    // soft fill from just behind the camera so the hero always reads
+    this.fillLight.position.copy(this.camera.position);
+    this.fillLight.position.y += 1.5;
   }
 
   /* ---------------- gameplay ---------------- */
@@ -2903,6 +2927,17 @@ export class Engine {
     audio.play("swap", 1);
   }
 
+  /** real sun shadows — only on high/ultra quality */
+  private setShadows(on: boolean): void {
+    if (on === this.shadowsOn) return;
+    this.shadowsOn = on;
+    this.renderer.shadowMap.enabled = on;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.sunLight.castShadow = on;
+    this.city.setShadows(on);
+    this.city.groundMat!.needsUpdate = true;
+  }
+
   /** apply quality/audio settings live */
   applySettings(): void {
     const st = settings.get();
@@ -2912,6 +2947,7 @@ export class Engine {
     this.bloomOn = qp.bloom && this.fpsEma > 28;
     this.shakeEnabled = st.shake;
     this.autoAim = st.autoAim;
+    this.setShadows(qualityProfile(st.quality).shadows);
     audio.setVolumes({ master: st.master, sfx: st.sfx, music: st.music });
   }
 
@@ -3092,8 +3128,8 @@ export class Engine {
     }
 
     const portrait = this.camera.aspect < 1;
-    const back = 11 + clamp(speed * 0.075, 0, 8) + (this.dashT > 0 ? 3.5 : 0) + (portrait ? 5 : 0);
-    const up = 3.6 + clamp(speed * 0.012, 0, 2.4) + (portrait ? 1.8 : 0) + (this.grounded ? -1.2 : 0);
+    const back = 8.5 + clamp(speed * 0.07, 0, 7) + (this.dashT > 0 ? 3.5 : 0) + (portrait ? 3 : 0);
+    const up = 3.1 + clamp(speed * 0.012, 0, 2.2) + (portrait ? 1.4 : 0) + (this.grounded ? -1.1 : 0);
     this._fwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
 
     this.camPos.set(
@@ -3105,18 +3141,25 @@ export class Engine {
     const camSurf = this.city.surfaceY(this.camPos.x, this.camPos.z);
     if (this.camPos.y < camSurf + 3) this.camPos.y = camSurf + 3;
 
-    const follow = this.heroDead ? 2.2 : 7.5;
+    const follow = this.heroDead ? 2.2 : 8.5;
     this.camera.position.lerp(this.camPos, 1 - Math.exp(-follow * raw));
 
-    // avoid clipping inside buildings
-    if (this.city.collide(this.camera.position, 2.4, this._push)) {
+    // avoid clipping inside buildings — slide out and pull toward the hero
+    if (this.city.collide(this.camera.position, 2.6, this._push)) {
       this.camera.position.add(this._push);
+      this._v3.subVectors(this.pos, this.camera.position);
+      const d = this._v3.length();
+      if (d > 0.01) this.camera.position.addScaledVector(this._v3.divideScalar(d), Math.min(1.6, d * 0.08));
     }
+
+    // fill light rides with the camera
+    this.fillLight.position.copy(this.camera.position);
+    this.fillLight.position.y += 1.5;
 
     // look slightly ahead of the hero
     this._v2.copy(this.pos);
     this._v2.y += 1.4;
-    this._v2.addScaledVector(this._fwd, 7 + clamp(speed * 0.05, 0, 7));
+    this._v2.addScaledVector(this._fwd, 4.5 + clamp(speed * 0.04, 0, 5));
     this.camLook.lerp(this._v2, 1 - Math.exp(-9 * raw));
     this.camera.lookAt(this.camLook);
 
@@ -3134,7 +3177,7 @@ export class Engine {
 
     // speed FOV + impact kick
     this.fovKick *= Math.exp(-5 * raw);
-    const fovT = (portrait ? 76 : 62) + clamp((speed - 30) / 140, 0, 1) * 26 + (this.dashT > 0 ? 8 : 0) + this.fovKick;
+    const fovT = (portrait ? 71 : 60) + clamp((speed - 30) / 140, 0, 1) * 26 + (this.dashT > 0 ? 8 : 0) + this.fovKick;
     this.camera.fov = lerp(this.camera.fov, fovT, 1 - Math.exp(-4 * raw));
     this.camera.updateProjectionMatrix();
   }

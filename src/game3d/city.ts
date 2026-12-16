@@ -8,8 +8,8 @@ export const CELL = 78;
 export const GRID = 19;
 export const CITY_HALF = (CELL * GRID) / 2;
 
-const MAX_SLABS = 2600;
-const MAX_PROPS = 700;
+const MAX_SLABS = 1500;              // per style mesh (×5 styles)
+const MAX_PROPS = 1600;
 const MAX_DEBRIS = 900;
 
 /** battle arena: open plaza at the heart of the city */
@@ -34,6 +34,8 @@ interface Slab {
   idx: number;           // floor index within the building
   leanX: number;         // groan tilt direction (set during collapse)
   leanZ: number;
+  mi: number;            // facade style mesh index
+  slot: number;          // instance slot within the style mesh
 }
 
 interface Prop {
@@ -86,61 +88,268 @@ const _col = new THREE.Color();
 
 /* ---------------- textures ---------------- */
 
-function facadeTexture(): THREE.CanvasTexture {
-  const c = document.createElement("canvas");
-  c.width = 128; c.height = 256;
-  const g = c.getContext("2d")!;
-  g.fillStyle = "#20263f";
-  g.fillRect(0, 0, 128, 256);
-  // vertical mullions
-  g.fillStyle = "#171c30";
-  for (let x = 0; x < 128; x += 16) g.fillRect(x, 0, 3, 256);
-  // window rows
-  for (let y = 6; y < 256; y += 16) {
-    for (let x = 4; x < 128; x += 16) {
-      const r = Math.random();
-      if (r > 0.42) {
-        const warm = r > 0.82;
-        g.fillStyle = warm ? "#ffd79a" : "#9fd8ff";
-        g.globalAlpha = 0.55 + Math.random() * 0.45;
-      } else {
-        g.fillStyle = "#0e1223";
-        g.globalAlpha = 1;
-      }
-      g.fillRect(x, y, 10, 9);
-    }
-  }
-  g.globalAlpha = 1;
-  // floor bands
-  g.fillStyle = "rgba(10,14,28,0.85)";
-  for (let y = 0; y < 256; y += 16) g.fillRect(0, y + 13, 128, 3);
+/* ================= FACADE STYLES =================
+   One tile = one slab face (repeat 1,1). Rows are REAL floors
+   (3-4m each) so windows never collapse into stripes.
+   0 glassTower  · 1 modernBand  · 2 concretePunch  · 3 brickWalkup  · 4 artDeco */
+export const FACADE_STYLES = 5;
+
+interface FacadeStyleDef {
+  mat: THREE.MeshStandardMaterial;
+  tintH: number; tintS: number; tintL: number;
+  emissiveNight: number;
+}
+
+function mkTex(c: HTMLCanvasElement): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(2, 3);
+  t.repeat.set(1, 1);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = 8;
   return t;
 }
 
-function emissiveTexture(src: THREE.CanvasTexture): THREE.CanvasTexture {
-  // reuse the same canvas but keep only bright windows
-  const img = src.image as HTMLCanvasElement;
-  const c = document.createElement("canvas");
-  c.width = img.width; c.height = img.height;
-  const g = c.getContext("2d")!;
-  g.drawImage(img, 0, 0);
-  const data = g.getImageData(0, 0, c.width, c.height);
-  const d = data.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const lum = (d[i] + d[i + 1] + d[i + 2]) / 3;
-    if (lum < 120) { d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; }
+function noise(g: CanvasRenderingContext2D, w: number, h: number, n: number, alpha: number): void {
+  for (let i = 0; i < n; i++) {
+    g.fillStyle = `rgba(${Math.random() > 0.5 ? "255,255,255" : "10,12,20"},${Math.random() * alpha})`;
+    g.fillRect(Math.random() * w, Math.random() * h, 2, 2);
   }
-  g.putImageData(data, 0, 0);
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(2, 3);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
+}
+
+/** one window with recess + glass gradient; returns its rect for the emissive pass */
+function windowCell(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, glass: [string, string]): void {
+  // recess shadow
+  g.fillStyle = "rgba(6,8,14,0.55)";
+  g.fillRect(x - 2, y - 2, w + 4, h + 4);
+  const gr = g.createLinearGradient(x, y, x, y + h);
+  gr.addColorStop(0, glass[0]);
+  gr.addColorStop(0.5, glass[1]);
+  gr.addColorStop(1, glass[0]);
+  g.fillStyle = gr;
+  g.fillRect(x, y, w, h);
+  // reflection streak
+  g.fillStyle = "rgba(220,235,255,0.10)";
+  g.fillRect(x + 2, y + 2, Math.max(2, w * 0.3), h * 0.4);
+}
+
+/** random lit windows on a black canvas (emissive map) */
+function litWindows(g: CanvasRenderingContext2D, cells: [number, number, number, number][], prob: number): void {
+  g.fillStyle = "#000";
+  g.fillRect(0, 0, 256, 512);
+  for (const [x, y, w, h] of cells) {
+    if (Math.random() > prob) continue;
+    const warm = Math.random() > 0.12;
+    const a = 0.55 + Math.random() * 0.45;
+    const gr = g.createLinearGradient(x, y, x, y + h);
+    if (warm) { gr.addColorStop(0, `rgba(255,214,150,${a})`); gr.addColorStop(1, `rgba(196,120,52,${a * 0.7})`); }
+    else { gr.addColorStop(0, `rgba(160,214,255,${a * 0.8})`); gr.addColorStop(1, `rgba(70,120,190,${a * 0.5})`); }
+    g.fillStyle = gr;
+    g.fillRect(x, y, w, h);
+  }
+}
+
+function buildFacadeStyles(): FacadeStyleDef[] {
+  const W = 256, H = 512;
+  const defs: { draw: (g: CanvasRenderingContext2D) => [number, number, number, number][]; mat: THREE.MeshStandardMaterialParameters; tint: [number, number, number]; night: number }[] = [
+    // ---- 0 glassTower: 8 floors, curtain wall ----
+    {
+      draw: (g) => {
+        const cells: [number, number, number, number][] = [];
+        g.fillStyle = "#141b26";
+        g.fillRect(0, 0, W, H);
+        const floors = 8, fh = H / floors;
+        for (let f = 0; f < floors; f++) {
+          const y = Math.round(f * fh);
+          // spandrel band
+          g.fillStyle = "#0e141d";
+          g.fillRect(0, y + fh - 9, W, 9);
+          // glass modules
+          for (let x = 6; x < W - 6; x += 31) {
+            windowCell(g, x, y + 7, 27, fh - 18, ["#31465e", "#1c2a3c"]);
+            cells.push([x, y + 7, 27, fh - 18]);
+          }
+        }
+        // corner piers
+        g.fillStyle = "#1a2431";
+        g.fillRect(0, 0, 5, H); g.fillRect(W - 5, 0, 5, H);
+        noise(g, W, H, 300, 0.05);
+        return cells;
+      },
+      mat: { roughness: 0.3, metalness: 0.55 },
+      tint: [0.58, 0.3, 0.62], night: 1.3,
+    },
+    // ---- 1 modernBand: 6 floors, ribbon windows + white concrete ----
+    {
+      draw: (g) => {
+        const cells: [number, number, number, number][] = [];
+        g.fillStyle = "#c9c4b8";
+        g.fillRect(0, 0, W, H);
+        noise(g, W, H, 700, 0.06);
+        const floors = 6, fh = H / floors;
+        for (let f = 0; f < floors; f++) {
+          const y = Math.round(f * fh);
+          // ribbon glass
+          g.fillStyle = "rgba(8,10,16,0.5)";
+          g.fillRect(10, y + 20, W - 20, fh - 44);
+          for (let x = 12; x < W - 14; x += 44) {
+            windowCell(g, x, y + 22, 40, fh - 48, ["#3a4c60", "#232f40"]);
+            cells.push([x, y + 22, 40, fh - 48]);
+          }
+          // slab edge shadow
+          g.fillStyle = "rgba(60,55,45,0.35)";
+          g.fillRect(0, y + fh - 22, W, 4);
+          g.fillStyle = "rgba(255,255,255,0.25)";
+          g.fillRect(0, y + fh - 18, W, 3);
+        }
+        return cells;
+      },
+      mat: { roughness: 0.6, metalness: 0.12 },
+      tint: [0.12, 0.08, 0.8], night: 1.15,
+    },
+    // ---- 2 concretePunch: 6 floors, punched windows ----
+    {
+      draw: (g) => {
+        const cells: [number, number, number, number][] = [];
+        g.fillStyle = "#b0a698";
+        g.fillRect(0, 0, W, H);
+        noise(g, W, H, 900, 0.08);
+        // horizontal board-form lines
+        g.strokeStyle = "rgba(80,72,60,0.16)";
+        g.lineWidth = 1;
+        for (let y = 0; y < H; y += 6) { g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+        const floors = 6, fh = H / floors;
+        for (let f = 0; f < floors; f++) {
+          const y = Math.round(f * fh);
+          for (const cx of [22, 98, 174]) {
+            const wx = cx, wy = y + 16, ww = 42, wh = fh - 40;
+            // lintel + sill
+            g.fillStyle = "rgba(70,64,54,0.5)";
+            g.fillRect(wx - 4, wy - 5, ww + 8, 5);
+            g.fillRect(wx - 4, wy + wh, ww + 8, 6);
+            windowCell(g, wx, wy, ww, wh, ["#2c3644", "#1a212c"]);
+            cells.push([wx, wy, ww, wh]);
+          }
+        }
+        return cells;
+      },
+      mat: { roughness: 0.88, metalness: 0.04 },
+      tint: [0.1, 0.1, 0.82], night: 1.1,
+    },
+    // ---- 3 brickWalkup: 4 floors, brick + white frames + balconies ----
+    {
+      draw: (g) => {
+        const cells: [number, number, number, number][] = [];
+        // brick courses
+        g.fillStyle = "#7e4030";
+        g.fillRect(0, 0, W, H);
+        for (let y = 0; y < H; y += 10) {
+          const off = (y / 10) % 2 === 0 ? 0 : 10;
+          for (let x = -20; x < W; x += 20) {
+            g.fillStyle = `rgb(${118 + Math.random() * 26 | 0},${56 + Math.random() * 16 | 0},${40 + Math.random() * 12 | 0})`;
+            g.fillRect(x + off, y, 18, 9);
+          }
+        }
+        const floors = 4, fh = H / floors;
+        for (let f = 0; f < floors; f++) {
+          const y = Math.round(f * fh);
+          const storey = f === 0; // ground floor = storefront
+          if (storey) {
+            // storefront glass + awning
+            g.fillStyle = "#20262f";
+            g.fillRect(14, 26, W - 28, fh - 66);
+            for (let x = 16; x < W - 18; x += 42) {
+              windowCell(g, x, 30, 38, fh - 74, ["#3c4c5c", "#242e3a"]);
+              cells.push([x, 30, 38, fh - 74]);
+            }
+            g.fillStyle = "#9a2a22";
+            g.fillRect(0, fh - 34, W, 16);
+            g.fillStyle = "rgba(255,255,255,0.2)";
+            g.fillRect(0, fh - 34, W, 3);
+          } else {
+            for (const cx of [26, 106, 186]) {
+              // white frame
+              g.fillStyle = "#d8d4c8";
+              g.fillRect(cx - 5, y + 12, 54, fh - 34);
+              windowCell(g, cx, y + 17, 44, fh - 44, ["#39302a", "#201a16"]);
+              cells.push([cx, y + 17, 44, fh - 44]);
+              // balcony slab + railing under every window
+              g.fillStyle = "rgba(40,36,30,0.9)";
+              g.fillRect(cx - 10, y + fh - 24, 64, 5);
+              g.strokeStyle = "rgba(30,28,24,0.85)";
+              g.lineWidth = 2;
+              for (let bx = cx - 8; bx <= cx + 50; bx += 8) {
+                g.beginPath(); g.moveTo(bx, y + fh - 19); g.lineTo(bx, y + fh - 4); g.stroke();
+              }
+              g.beginPath(); g.moveTo(cx - 10, y + fh - 4); g.lineTo(cx + 54, y + fh - 4); g.stroke();
+            }
+          }
+          // floor line
+          g.fillStyle = "rgba(50,44,36,0.5)";
+          g.fillRect(0, y + fh - 3, W, 3);
+        }
+        return cells;
+      },
+      mat: { roughness: 0.95, metalness: 0.02 },
+      tint: [0.04, 0.12, 0.78], night: 1.0,
+    },
+    // ---- 4 artDeco: 8 floors, vertical piers + crown ----
+    {
+      draw: (g) => {
+        const cells: [number, number, number, number][] = [];
+        g.fillStyle = "#a89070";
+        g.fillRect(0, 0, W, H);
+        noise(g, W, H, 800, 0.07);
+        // vertical piers
+        for (let x = 0; x <= W - 14; x += 64) {
+          const gr = g.createLinearGradient(x, 0, x + 14, 0);
+          gr.addColorStop(0, "rgba(200,178,140,0.9)");
+          gr.addColorStop(0.5, "rgba(230,210,170,0.95)");
+          gr.addColorStop(1, "rgba(160,138,104,0.9)");
+          g.fillStyle = gr;
+          g.fillRect(x, 0, 14, H);
+        }
+        const floors = 8, fh = H / floors;
+        for (let f = 0; f < floors; f++) {
+          const y = Math.round(f * fh);
+          for (let px = 22; px < W - 20; px += 64) {
+            windowCell(g, px, y + 9, 18, fh - 20, ["#2e2a24", "#171512"]);
+            cells.push([px, y + 9, 18, fh - 20]);
+            windowCell(g, px + 22, y + 9, 18, fh - 20, ["#2e2a24", "#171512"]);
+            cells.push([px + 22, y + 9, 18, fh - 20]);
+          }
+          g.fillStyle = "rgba(120,100,70,0.4)";
+          g.fillRect(0, y + fh - 4, W, 4);
+        }
+        // crown band
+        g.fillStyle = "rgba(226,206,164,0.9)";
+        g.fillRect(0, 0, W, 10);
+        g.fillStyle = "rgba(90,74,50,0.5)";
+        g.fillRect(0, 10, W, 4);
+        return cells;
+      },
+      mat: { roughness: 0.8, metalness: 0.05 },
+      tint: [0.1, 0.14, 0.8], night: 1.05,
+    },
+  ];
+
+  return defs.map((d) => {
+    const c = document.createElement("canvas");
+    c.width = W; c.height = H;
+    const g = c.getContext("2d")!;
+    const cells = d.draw(g);
+    const tex = mkTex(c);
+    // emissive canvas
+    const ec = document.createElement("canvas");
+    ec.width = W; ec.height = H;
+    const eg = ec.getContext("2d")!;
+    litWindows(eg, cells, 0.32);
+    const emis = mkTex(ec);
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex, emissiveMap: emis, emissive: new THREE.Color(0xffc98a),
+      emissiveIntensity: 0.02, ...d.mat,
+    });
+    return { mat, tintH: d.tint[0], tintS: d.tint[1], tintL: d.tint[2], emissiveNight: d.night };
+  });
 }
 
 function rubbleTexture(): THREE.CanvasTexture {
@@ -180,38 +389,101 @@ function rubbleTexture(): THREE.CanvasTexture {
 }
 
 function groundTexture(): THREE.CanvasTexture {
+  // One tile = one CELL (78m). Roads sit at the tile CENTER (the engine's
+  // road grid is cell centers) — the ground mesh offsets the pattern by
+  // half a tile so they line up exactly. 4px ≈ 1.2m.
   const c = document.createElement("canvas");
   c.width = c.height = 256;
   const g = c.getContext("2d")!;
-  // asphalt
-  g.fillStyle = "#1b1d27";
+  const M = 128; // road center
+
+  // ---- inner block pavement ----
+  g.fillStyle = "#6b7078";
   g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 2200; i++) {
-    g.fillStyle = `rgba(255,255,255,${Math.random() * 0.03})`;
-    g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  // expansion joints
+  g.strokeStyle = "rgba(40,44,52,0.35)";
+  g.lineWidth = 1;
+  for (let p = 34; p < 256; p += 42) {
+    g.beginPath(); g.moveTo(p, 0); g.lineTo(p, 256); g.stroke();
+    g.beginPath(); g.moveTo(0, p); g.lineTo(256, p); g.stroke();
   }
-  // block (sidewalk + plaza) inset
-  g.fillStyle = "#2a2d3a";
-  g.fillRect(26, 26, 204, 204);
-  g.fillStyle = "#343848";
-  g.fillRect(32, 32, 192, 192);
-  // curbs
-  g.strokeStyle = "rgba(200,210,230,0.22)";
-  g.lineWidth = 2;
-  g.strokeRect(26, 26, 204, 204);
-  // lane markings on the road band
-  g.strokeStyle = "rgba(255,205,90,0.5)";
-  g.lineWidth = 3;
-  g.setLineDash([16, 14]);
-  g.beginPath();
-  g.moveTo(0, 13); g.lineTo(256, 13);
-  g.moveTo(0, 243); g.lineTo(256, 243);
-  g.moveTo(13, 0); g.lineTo(13, 256);
-  g.moveTo(243, 0); g.lineTo(243, 256);
-  g.stroke();
+  // subtle stains
+  for (let i = 0; i < 260; i++) {
+    g.fillStyle = `rgba(${Math.random() > 0.5 ? "255,255,255" : "18,20,28"},${Math.random() * 0.06})`;
+    g.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+  }
+
+  // ---- sidewalks: 20px bands around the road cross ----
+  g.fillStyle = "#8d929c";
+  g.fillRect(M - 23, 0, 46, 256);
+  g.fillRect(0, M - 23, 256, 46);
+  // sidewalk joint lines
+  g.strokeStyle = "rgba(60,64,74,0.4)";
+  for (let p = 6; p < 256; p += 18) {
+    if (Math.abs(p - M) < 24) continue;
+    g.beginPath(); g.moveTo(p, M - 21); g.lineTo(p, M + 21); g.stroke();
+    g.beginPath(); g.moveTo(M - 21, p); g.lineTo(M + 21, p); g.stroke();
+  }
+
+  // ---- roads: 16px (≈5m) asphalt arms through the center ----
+  g.fillStyle = "#2e3138";
+  g.fillRect(M - 8, 0, 16, 256);
+  g.fillRect(0, M - 8, 256, 16);
+  // wheel-track wear (darker twin strips)
+  g.fillStyle = "rgba(16,17,22,0.4)";
+  g.fillRect(M - 6, 0, 3, 256); g.fillRect(M + 3, 0, 3, 256);
+  g.fillRect(0, M - 6, 256, 3); g.fillRect(0, M + 3, 256, 3);
+  // asphalt speckle
+  for (let i = 0; i < 500; i++) {
+    const x = Math.random() * 256, y = Math.random() * 256;
+    if (Math.abs(x - M) > 8 && Math.abs(y - M) > 8) continue;
+    g.fillStyle = `rgba(${Math.random() > 0.5 ? "200,205,215" : "10,11,15"},${Math.random() * 0.09})`;
+    g.fillRect(x, y, 2, 2);
+  }
+
+  // ---- lane center dashes (yellow) ----
+  g.fillStyle = "rgba(228,190,90,0.75)";
+  for (let p = 2; p < 256; p += 22) {
+    g.fillRect(M - 1, p, 2, 12);          // vertical road
+    g.fillRect(p, M - 1, 12, 2);          // horizontal road
+  }
+  // ---- stop bars + crosswalks near the intersection edge ----
+  g.fillStyle = "rgba(225,228,235,0.75)";
+  for (const sgn of [-1, 1]) {
+    // stop bars just outside the intersection (roads run to tile edge)
+    g.fillRect(M + sgn * 10 - (sgn < 0 ? 8 : 0), M - 7, 7, 14);
+    g.fillRect(M - 7, M + sgn * 10 - (sgn < 0 ? 8 : 0), 14, 7);
+    // zebra crossings on each arm
+    for (let k = 0; k < 5; k++) {
+      g.fillRect(M - 7 + k * 3, M + sgn * (16 + k * 0), 2, 10);
+      g.fillRect(M + sgn * (16), M - 7 + k * 3, 10, 2);
+    }
+  }
+  // clean zebra pattern (fixed stripes, both arms)
+  g.fillStyle = "rgba(225,228,235,0.7)";
+  for (let k = 0; k < 6; k++) {
+    // vertical arm crossings
+    g.fillRect(M - 7 + k * 2.7, M - 30, 2, 12);
+    g.fillRect(M - 7 + k * 2.7, M + 18, 2, 12);
+    // horizontal arm crossings
+    g.fillRect(M - 30, M - 7 + k * 2.7, 12, 2);
+    g.fillRect(M + 18, M - 7 + k * 2.7, 12, 2);
+  }
+
+  // ---- curbs (light line between road & sidewalk) ----
+  g.fillStyle = "rgba(200,206,216,0.55)";
+  g.fillRect(M - 9, 0, 1, 256); g.fillRect(M + 8, 0, 1, 256);
+  g.fillRect(0, M - 9, 256, 1); g.fillRect(0, M + 8, 256, 1);
+
+  // ---- manhole ----
+  g.fillStyle = "rgba(30,32,38,0.9)";
+  g.beginPath(); g.arc(M - 4, 40, 3, 0, Math.PI * 2); g.fill();
+  g.beginPath(); g.arc(210, M + 4, 3, 0, Math.PI * 2); g.fill();
+
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(GRID, GRID);
+  t.repeat.set(GRID * 3, GRID * 3);
+  t.offset.set(0.5, 0.5); // align tile-center roads with the road grid
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
   return t;
@@ -230,7 +502,8 @@ export class City {
   fires: Fire[] = [];
   demolished = 0;
 
-  private slabMesh!: THREE.InstancedMesh;
+  private slabMeshes: THREE.InstancedMesh[] = [];
+  private facadeStyles: FacadeStyleDef[] = [];
   private propMesh!: THREE.InstancedMesh;
   private debrisMesh!: THREE.InstancedMesh;
   private cellMap = new Map<number, number[]>();
@@ -244,29 +517,24 @@ export class City {
   onRebuild?: (b: Building) => void;
   /** asphalt material — engine glosses it when it rains */
   groundMat?: THREE.MeshStandardMaterial;
+  private groundMesh?: THREE.Mesh;
+  private lastNight = -1;
   private beams: THREE.Mesh[] = [];
   private beamFor = new Map<number, THREE.Mesh>();
 
   constructor(private scene: THREE.Scene) {
-    const facade = facadeTexture();
-    const emis = emissiveTexture(facade);
-
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
-    const slabMat = new THREE.MeshStandardMaterial({
-      map: facade,
-      emissiveMap: emis,
-      emissive: new THREE.Color(0xffc98a),
-      emissiveIntensity: 1.15,
-      roughness: 0.72,
-      metalness: 0.16,
-    });
-    this.slabMesh = new THREE.InstancedMesh(boxGeo, slabMat, MAX_SLABS);
-    this.slabMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.slabMesh.frustumCulled = false;
-    this.slabMesh.castShadow = false;
-    this.group.add(this.slabMesh);
+    this.facadeStyles = buildFacadeStyles();
+    for (const style of this.facadeStyles) {
+      const mesh = new THREE.InstancedMesh(boxGeo, style.mat, MAX_SLABS);
+      mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      this.slabMeshes.push(mesh);
+      this.group.add(mesh);
+    }
 
-    const propMat = new THREE.MeshStandardMaterial({ color: 0x2f3547, roughness: 0.85, metalness: 0.25 });
+    const propMat = new THREE.MeshStandardMaterial({ color: 0x3a4150, roughness: 0.7, metalness: 0.35 });
     this.propMesh = new THREE.InstancedMesh(boxGeo, propMat, MAX_PROPS);
     this.propMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.propMesh.frustumCulled = false;
@@ -294,7 +562,7 @@ export class City {
 
     // ground
     const gTex = groundTexture();
-    const groundMat = new THREE.MeshStandardMaterial({ map: gTex, roughness: 0.95, metalness: 0.05, color: 0x9aa0b4 });
+    const groundMat = new THREE.MeshStandardMaterial({ map: gTex, roughness: 0.95, metalness: 0.05, color: 0xd8dce4 });
     this.groundMat = groundMat;
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(CELL * GRID * 3, CELL * GRID * 3),
@@ -304,6 +572,7 @@ export class City {
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = 0;
     ground.receiveShadow = false;
+    this.groundMesh = ground;
     this.group.add(ground);
 
     // reconstruction beams (holographic construction cranes)
@@ -326,7 +595,7 @@ export class City {
   /* ---------- generation ---------- */
 
   private build(): void {
-    let slabIdx = 0;
+    const styleCount = new Array(FACADE_STYLES).fill(0);
     let propIdx = 0;
     const half = (GRID - 1) / 2;
 
@@ -356,13 +625,19 @@ export class City {
         const n = Math.max(3, Math.min(12, Math.round(h / 26)));
         const sh = h / n;
 
-        // Never create a collision-only building after the instance pool fills.
-        if (slabIdx + n > MAX_SLABS) continue;
+        // ---- pick the facade style by district ----
+        let style: number;
+        if (landmark) style = 4;                                              // art deco crown towers
+        else if (distC < 0.34) style = Math.random() < 0.68 ? 0 : 4;          // glass + deco
+        else if (distC < 0.62) style = Math.random() < 0.55 ? 1 : 2;          // bands + punched concrete
+        else style = Math.random() < 0.6 ? 3 : 2;                             // brick walkups + concrete
+        if (styleCount[style] + n > MAX_SLABS) continue;
 
+        const fs = this.facadeStyles[style];
         const tint = new THREE.Color().setHSL(
-          0.58 + (Math.random() - 0.5) * 0.12,
-          0.16 + Math.random() * 0.22,
-          0.36 + Math.random() * 0.22,
+          fs.tintH + (Math.random() - 0.5) * 0.05,
+          fs.tintS * (0.7 + Math.random() * 0.6),
+          fs.tintL * (0.86 + Math.random() * 0.28),
         );
 
         const b: Building = {
@@ -377,7 +652,7 @@ export class City {
           rebuildT: 0, rebuildAnim: 0,
         };
 
-        for (let i = 0; i < n && slabIdx < MAX_SLABS; i++) {
+        for (let i = 0; i < n; i++) {
           // setback taper for the upper third
           const f = i / n;
           const taper = f > 0.62 ? 1 - (f - 0.62) * 0.75 : 1;
@@ -391,11 +666,49 @@ export class City {
             q: new THREE.Quaternion(),
             v: new THREE.Vector3(), av: new THREE.Vector3(),
             scale: 1, idx: i, leanX: 0, leanZ: 0,
+            mi: style, slot: styleCount[style],
           };
           this.slabs.push(slab);
-          b.slabs.push(slabIdx);
-          this.slabMesh.setColorAt(slabIdx, tint);
-          slabIdx++;
+          b.slabs.push(this.slabs.length - 1);
+          this.slabMeshes[style].setColorAt(slab.slot, tint);
+          styleCount[style]++;
+        }
+
+        // ---- street-facing entrances + balconies (walk-ups) ----
+        const frontZ = b.z + d / 2 - 1.5;
+        if (propIdx < MAX_PROPS - 2) {
+          // entrance canopy + doorway
+          this.props.push({
+            b: b.id, alive: true,
+            p: new THREE.Vector3(b.x, 3.4, frontZ + 1.1),
+            s: new THREE.Vector3(Math.min(9, w * 0.4), 0.5, 2.6),
+            ry: 0,
+          });
+          b.props.push(propIdx++);
+          this.props.push({
+            b: b.id, alive: true,
+            p: new THREE.Vector3(b.x, 2.0, frontZ + 0.2),
+            s: new THREE.Vector3(3.2, 4.0, 0.6),
+            ry: 0,
+          });
+          b.props.push(propIdx++);
+        }
+        if ((style === 3 || style === 2) && h < 95) {
+          // balconies on the front face — 3D props that break up the facade
+          const step = n > 6 ? 2 : 1;
+          for (let i = 1; i < n && propIdx < MAX_PROPS; i += step) {
+            this.props.push({
+              b: b.id, alive: true,
+              p: new THREE.Vector3(
+                b.x + (Math.random() - 0.5) * w * 0.34,
+                sh * (i + 0.5) - 1.6,
+                frontZ + 0.9,
+              ),
+              s: new THREE.Vector3(w * 0.34, 0.35, 1.6),
+              ry: 0,
+            });
+            b.props.push(propIdx++);
+          }
         }
 
         // rooftop props (AC units, spire, mast)
@@ -430,9 +743,13 @@ export class City {
     }
 
     // park unused instances
-    for (let i = slabIdx; i < MAX_SLABS; i++) {
-      _m.makeScale(0, 0, 0);
-      this.slabMesh.setMatrixAt(i, _m);
+    for (let mi = 0; mi < FACADE_STYLES; mi++) {
+      const mesh = this.slabMeshes[mi];
+      for (let i = styleCount[mi]; i < MAX_SLABS; i++) {
+        _m.makeScale(0, 0, 0);
+        mesh.setMatrixAt(i, _m);
+      }
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     }
     for (let i = propIdx; i < MAX_PROPS; i++) {
       _m.makeScale(0, 0, 0);
@@ -446,7 +763,22 @@ export class City {
     this.syncSlabs();
     this.syncProps();
     this.debrisMesh.instanceMatrix.needsUpdate = true;
-    if (this.slabMesh.instanceColor) this.slabMesh.instanceColor.needsUpdate = true;
+  }
+
+  /** window lights: 0 day … 1 night (engine feeds weather.out.night) */
+  setNight(n: number): void {
+    if (Math.abs(n - this.lastNight) < 0.03) return;
+    this.lastNight = n;
+    for (const style of this.facadeStyles) {
+      style.mat.emissiveIntensity = 0.02 + n * style.emissiveNight;
+    }
+  }
+
+  /** real sun shadows (high/ultra quality) */
+  setShadows(on: boolean): void {
+    for (const mesh of this.slabMeshes) mesh.castShadow = on;
+    if (this.groundMesh) this.groundMesh.receiveShadow = on;
+    if (this.groundMat) this.groundMat.needsUpdate = true;
   }
 
   private cellKey(x: number, z: number): number {
@@ -466,9 +798,9 @@ export class City {
         _s.copy(s.s).multiplyScalar(s.scale);
         _m.compose(s.p, s.q, _s);
       }
-      this.slabMesh.setMatrixAt(i, _m);
+      this.slabMeshes[s.mi].setMatrixAt(s.slot, _m);
     }
-    this.slabMesh.instanceMatrix.needsUpdate = true;
+    for (const mesh of this.slabMeshes) mesh.instanceMatrix.needsUpdate = true;
   }
 
   private syncProps(): void {
@@ -679,9 +1011,11 @@ export class City {
     _col.copy(b.tint).multiplyScalar(wear);
     for (const i of b.slabs) {
       const s = this.slabs[i];
-      if (s.alive && !s.falling) this.slabMesh.setColorAt(i, _col);
+      if (s.alive && !s.falling) this.slabMeshes[s.mi].setColorAt(s.slot, _col);
     }
-    if (this.slabMesh.instanceColor) this.slabMesh.instanceColor.needsUpdate = true;
+    for (const mesh of this.slabMeshes) {
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
 
     // concrete chips + a sheet of glass bursting out of the impact face
     fx.spark(point.x, point.y, point.z, 0xffd9a0, 10, 14, 0.3, 0.45, -18, 1);
@@ -1111,12 +1445,14 @@ export class City {
         s.q.identity();
         s.v.set(0, 0, 0);
         s.av.set(0, 0, 0);
-        this.slabMesh.setColorAt(b.slabs[i], b.tint);
+        this.slabMeshes[s.mi].setColorAt(s.slot, b.tint);
         si++;
       }
       for (const pi of b.props) this.props[pi].alive = true;
     }
-    if (this.slabMesh.instanceColor) this.slabMesh.instanceColor.needsUpdate = true;
+    for (const mesh of this.slabMeshes) {
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    }
     void si;
     for (let i = 0; i < MAX_DEBRIS; i++) {
       const d = this.debris[i];

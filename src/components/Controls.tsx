@@ -81,12 +81,10 @@ function AbilityBtn({ a, register, onHold }: {
 export default function Controls({ game, loadout }: { game: Engine; loadout: string[] }) {
   /* ---------- left stick state ---------- */
   const [joy, setJoy] = useState<{ id: number; ax: number; ay: number; bx: number; by: number; dx: number; dy: number } | null>(null);
-  const [everUsed, setEverUsed] = useState(false);
   const maxedRef = useRef(false);
 
   /* ---------- right flight-pad state (whole right half of the screen) ---------- */
   const [joy2, setJoy2] = useState<{ id: number; ax: number; ay: number; bx: number; by: number; dx: number; dy: number } | null>(null);
-  const [everUsed2, setEverUsed2] = useState(false);
   const maxed2Ref = useRef(false);
 
   /* ---------- fixed buttons (overdrive / brace) ---------- */
@@ -180,7 +178,6 @@ export default function Controls({ game, loadout }: { game: Engine; loadout: str
   const onZoneDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (joy) return;
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ok */ }
-    setEverUsed(true);
     maxedRef.current = false;
     pad.active = true; pad.x = 0; pad.y = 0; pad.mag = 0;
     setJoy({ id: e.pointerId, ax: e.clientX, ay: e.clientY, bx: e.clientX, by: e.clientY, dx: 0, dy: 0 });
@@ -223,7 +220,6 @@ export default function Controls({ game, loadout }: { game: Engine; loadout: str
   const onZone2Down = (e: React.PointerEvent<HTMLDivElement>) => {
     if (joy2) return;
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* ok */ }
-    setEverUsed2(true);
     maxed2Ref.current = false;
     pad2.active = true; pad2.x = 0; pad2.y = 0; pad2.mag = 0;
     setJoy2({ id: e.pointerId, ax: e.clientX, ay: e.clientY, bx: e.clientX, by: e.clientY, dx: 0, dy: 0 });
@@ -287,10 +283,13 @@ export default function Controls({ game, loadout }: { game: Engine; loadout: str
         onPointerCancel={onZoneUp}
         onContextMenu={(e) => e.preventDefault()}
       >
-        {!everUsed && !joy && (
-          <div className="pointer-events-none absolute left-[12%] top-[38%] -translate-x-1/2 text-center">
-            <div className="joy-base opacity-70" style={{ left: -60, top: -60, width: 120, height: 120 }} />
-            <div className="mt-[76px] font-hud text-[10px] tracking-widest text-white/45">حرکت</div>
+        {/* resting joystick — always visible bottom-left until the thumb
+            lands, then the base jumps to the finger (dynamic) */}
+        {!joy && (
+          <div className="pointer-events-none absolute left-[max(1.1rem,env(safe-area-inset-left))] bottom-[max(1.6rem,env(safe-area-inset-bottom))]">
+            <div className="joy-base" style={{ position: "relative", width: 118, height: 118 }} />
+            <div className="joy-knob" style={{ left: 118 / 2 - 26, top: 118 / 2 - 26, width: 52, height: 52 }} />
+            <div className="-mt-1 text-center font-hud text-[9px] tracking-[0.25em] text-white/40">حرکت</div>
           </div>
         )}
         {stick(joy, 60, 27)}
@@ -309,11 +308,21 @@ export default function Controls({ game, loadout }: { game: Engine; loadout: str
         onPointerCancel={onZone2Up}
         onContextMenu={(e) => e.preventDefault()}
       >
-        {!everUsed2 && !joy2 && (
-          <div className="flight-hint pointer-events-none absolute right-[8%] top-[32%] text-right font-hud text-[10px] leading-5 tracking-widest text-white/50">
-            نیمهٔ راست صفحه
-            <br />
-            بالا · پایین · چپ · راست
+        {!joy2 && (
+          <div className="pointer-events-none absolute right-[10%] top-[30%] text-right">
+            <div className="flight-hint font-hud text-[10px] leading-5 tracking-widest text-white/50">
+              نیمهٔ راست صفحه
+              <br />
+              بالا · پایین · چپ · راست
+            </div>
+            {/* resting pad marker: a faint ring with direction ticks */}
+            <div className="ml-auto mt-3" style={{ width: 84, height: 84, position: "relative" }}>
+              <div className="pad2-rest" />
+              <span className="pad2-tick" style={{ left: 38, top: -3 }}>▲</span>
+              <span className="pad2-tick" style={{ left: 38, bottom: -3 }}>▼</span>
+              <span className="pad2-tick" style={{ left: -4, top: 34 }}>◀</span>
+              <span className="pad2-tick" style={{ right: -4, top: 34 }}>▶</span>
+            </div>
           </div>
         )}
         {joy2 && (

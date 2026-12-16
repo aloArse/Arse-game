@@ -308,7 +308,7 @@ export default function Hud({ game, muted, onToggleMute, onOpenPanel }: {
       </div>
 
       {/* ---------- flight instruments ---------- */}
-      <div className="absolute bottom-[max(0.9rem,env(safe-area-inset-bottom))] left-3 flex items-end gap-3">
+      <div className="absolute bottom-[calc(max(0.9rem,env(safe-area-inset-bottom))+9.8rem)] left-3 flex items-end gap-3">
         <div className="chip rounded-lg px-3 py-1.5">
           <div className="font-hud text-[9px] font-bold tracking-[0.3em] text-indigo-200/60">ALT</div>
           <div className="flex items-baseline gap-1">
