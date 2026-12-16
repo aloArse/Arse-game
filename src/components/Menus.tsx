@@ -2,7 +2,7 @@ import { useState } from "react";
 import {
   Play, Volume2, VolumeX, X, Home, RotateCcw, Hand, Zap, Wind, Orbit, Flame,
   Move, Shield, Trophy, Skull, Target, Timer, HelpCircle, Building2, ChevronsUpDown, Grab,
-  Rocket, Shirt as Shirt2, Swords as Swords2,
+  Rocket, Shirt as Shirt2, Swords as Swords2, Users2, Siren, TrafficCone,
 } from "lucide-react";
 import type { RunStats } from "../game/types";
 
@@ -204,6 +204,16 @@ export function HowTo({ onClose }: { onClose: () => void }) {
             desc="Fly straight up through the clouds — past ~1250m the sky falls away to stars. Four planets orbit overhead: land on the red desert, the ringed giant, the ice world or the green world — then dive back to Earth." />
           <Row icon={<Building2 size={20} />} keyCap="20s" title="CITY RECONSTRUCTION"
             desc="Destroyed towers don't stay gone: holographic construction beams rise over the rubble and after 20 seconds the tower rebuilds floor-by-floor. The fight never runs out of skyline." />
+          <Row icon={<Users2 size={20} />} keyCap="CITY AI" title="LIVING POPULATION"
+            desc="Every civilian has a destination and finds a real path along the sidewalks — they idle, phone, chat, sit and flee in groups from danger. POLICE patrol, respond to your destruction and take aim at invaders; FIREFIGHTERS are dispatched to burning rubble and spray water; SOLDIERS cordon the arena and open fire on waves." />
+          <Row icon={<Siren size={20} />} keyCap="SIRENS" title="EMERGENCY RESPONSE"
+            desc="Destroy a tower and the city reacts: sirens wail (positional stereo), police cruisers and fire trucks run hot to the scene — ignoring red lights — lightbars flashing. Watch it all on the minimap." />
+          <Row icon={<TrafficCone size={20} />} keyCap="STREETS" title="STREET LIFE"
+            desc="Traffic lights cycle red/green and cars actually stop at intersections. Buses, taxis, trucks, parked cars, street lamps that glow at night, billboards, benches, hydrants, bus stops and wind-swayed trees fill the streets. Rain glosses the asphalt with wet reflections." />
+          <Row icon={<Swords2 size={20} />} keyCap="XP" title="LEVEL PROGRESSION"
+            desc="Kills, destruction and events earn XP — every level heals you and permanently raises your power. Watch the amber LVL bar under the minimap. Random city events (meteor showers, air raids, police crackdowns) pay bonus XP." />
+          <Row icon={<Rocket size={20} />} keyCap="ELITE" title="NEW WAR MACHINES"
+            desc="INTERCEPTORS strafe in banking runs with rapid cyan lasers — they dodge your dashes and retreat when crippled. TITANS are 10-meter siege mechs that walk the plaza and call artillery strikes on your position (watch the ground rings)." />
           <Row icon={<Building2 size={20} />} keyCap="ARENA" title="BATTLE ZONE"
             desc="Enemies only spawn and fight inside the central plaza — marked red on the minimap. Leave the zone and nothing hunts you. Waves, warlords and all combat happen in the arena." />
           <Row icon={<Shirt2 size={20} />} keyCap="SKINS" title="HERO SKINS"

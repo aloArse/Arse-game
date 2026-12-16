@@ -11,13 +11,16 @@ import { settings, qualityProfile } from "../game/settings";
 import { makeHud, type HudState, type RunStats } from "../game/types";
 import { Weather } from "./weather";
 import { SpaceLayer } from "./space";
-import { Traffic } from "./traffic";
+import { Traffic, tickLightClock, lightPhase } from "./traffic";
+import { NpcSystem } from "./npc";
+import { Street } from "./street";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 function lerpAngle(a: number, b: number, t: number): number {
   let d = (b - a) % (Math.PI * 2);
@@ -98,6 +101,20 @@ export class Engine {
   weather!: Weather;
   space!: SpaceLayer;
   traffic!: Traffic;
+  npc!: NpcSystem;
+  street!: Street;
+  private lightClock = 0;
+  private fireCount = 0;
+  /** auto-aim assist from settings */
+  private autoAim = true;
+  /** XP progression */
+  private xp = 0;
+  private level = 1;
+  /** random city events */
+  private eventT = 42;
+  /** warlord cinematic intro timer */
+  private bossIntroT = 0;
+  private soldiersOn = false;
   private meteors: Meteor[] = [];
   private missiles: Missile[] = [];
   private bubbleMesh!: THREE.Mesh;
@@ -242,6 +259,9 @@ export class Engine {
     this.weather = new Weather(this.scene, qp.clouds);
     this.space = new SpaceLayer(this.scene, qp.clouds);
     this.traffic = new Traffic(this.scene, CITY_HALF, 78, qp.traffic);
+    this.npc = new NpcSystem(this.scene, Math.min(1, qp.traffic * 1.1), CITY_HALF, 78);
+    this.street = new Street(this.scene, qp.particle, CITY_HALF, 78);
+    this.autoAim = settings.get().autoAim;
 
     this.fx = new FX(this.scene);
     this.city = new City(this.scene);
@@ -429,6 +449,8 @@ export class Engine {
     this.hud = makeHud();
     this.wave = 0; this.quota = 0; this.spawned = 0;
     this.kills = 0; this.score = 0; this.combo = 0; this.comboT = 0;
+    this.xp = 0; this.level = 1;
+    this.eventT = 42; this.fireCount = 0; this.bossIntroT = 0; this.soldiersOn = false;
     this.maxCombo = 0; this.runTime = 0;
     this.betweenT = 1.8;
     this.odAnnounced = false;
@@ -541,6 +563,7 @@ export class Engine {
       spaceFade,
       onLightning: (i) => {
         audio.play("boom", 0.35 + i * 0.3);
+        audio.thunder();
         this.shake = Math.max(this.shake, 3 + i * 4);
       },
     });
@@ -556,7 +579,101 @@ export class Engine {
     fog.color.copy(this.weather.out.fogColor);
     fog.density = this.weather.out.fogD * (1 - spaceFade * 0.92);
 
-    this.traffic.update(dt, this.pos);
+    // ---- traffic lights + street furniture + living crowd ----
+    this.lightClock = tickLightClock(dt);
+    const phase = lightPhase(this.lightClock);
+    this.traffic.update(dt, this.pos, phase);
+    this.street.setConditions(this.weather.out.night, phase);
+    this.street.update(dt, this.weather.out.wind);
+    if (this.mode === "playing") {
+      this.npc.update(dt, {
+        heroPos: this.pos,
+        nearestEnemy: (x, z, maxDist) => this.nearestEnemyWorld(x, z, maxDist),
+        fires: this.city.fires.map((f) => f.p),
+        fx: this.fx,
+        night: this.weather.out.night,
+      });
+      // soldiers hold the cordon while enemies are alive
+      const wantSoldiers = this.enemies.list.length > 0;
+      if (wantSoldiers !== this.soldiersOn) {
+        this.soldiersOn = wantSoldiers;
+        this.npc.setSoldiers(wantSoldiers);
+      }
+    }
+
+    // ---- wet roads: rain darkens + glosses the asphalt ----
+    const gm = this.city.groundMat;
+    if (gm) {
+      const wet = clamp(this.weather.out.rain, 0, 1);
+      gm.roughness = lerp(0.95, 0.3, wet);
+      gm.metalness = lerp(0.05, 0.5, wet);
+      gm.color.setScalar(lerp(0.72, 0.42, wet));
+    }
+
+    // ---- ambient audio: rain, sirens, city hum ----
+    audio.setRain(clamp(this.weather.out.rain, 0, 1) * (1 - spaceFade));
+    const sirenA = this.npc.sirenLevel;
+    const sirenB = this.traffic.sirenNear(this.pos.x, this.pos.z);
+    audio.setSiren(Math.max(sirenA, sirenB.level), sirenB.pan || this.npc.sirenPan);
+    audio.setCity(clamp(1 - this.pos.y / 420, 0.1, 1) * (1 - spaceFade));
+
+    // ---- new fires → dispatch firefighters + a fire truck ----
+    if (this.city.fires.length > this.fireCount) {
+      this.fireCount = this.city.fires.length;
+      const f = this.city.fires[this.city.fires.length - 1];
+      this.npc.reportIncident(f.p.x, f.p.z, "fire");
+      this.traffic.dispatch("firetruck", f.p.x, f.p.z);
+      this.npc.panicAt(f.p.x, f.p.z, 60);
+    } else if (this.city.fires.length < this.fireCount) {
+      this.fireCount = this.city.fires.length;
+    }
+
+    // ---- random city events ----
+    if (this.mode === "playing" && !this.heroDead) {
+      this.eventT -= dt;
+      if (this.eventT <= 0) {
+        this.eventT = 50 + Math.random() * 40;
+        this.rollCityEvent();
+      }
+    }
+  }
+
+  /** nearest live enemy to a world point (for NPC soldiers / cops) */
+  private nearestEnemyWorld(x: number, z: number, maxDist: number): THREE.Vector3 | null {
+    let best: THREE.Vector3 | null = null;
+    let bd = maxDist * maxDist;
+    for (const e of this.enemies.list) {
+      if (e.dead) continue;
+      const dx = e.obj.position.x - x, dz = e.obj.position.z - z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bd) { bd = d2; best = e.obj.position; }
+    }
+    return best;
+  }
+
+  /** periodic world drama that pays score */
+  private rollCityEvent(): void {
+    const r = Math.random();
+    if (r < 0.4) {
+      // meteor shower over the arena
+      this.setMsg("باران شهاب سنگ! از منطقه دور شو", 3, "warn");
+      audio.play("warn", 0.8);
+      for (let i = 0; i < 3; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const d = Math.random() * 90;
+        this.spawnMeteorAt(Math.cos(a) * d, Math.sin(a) * d);
+      }
+    } else if (r < 0.7 && this.wave >= 2) {
+      // air raid: bombers peel in toward the skyline
+      this.setMsg("حملهٔ هوایی — بمب‌افکن‌ها incoming", 3, "warn");
+      audio.play("warn", 0.8);
+      for (let i = 0; i < 2; i++) this.spawnAt("bomber");
+    } else {
+      // police crackdown: units converge on the arena and lay down fire
+      this.setMsg("پلیس وارد منطقه شد — آن‌ها دشمن را هدف می‌گیرند", 2.6, "info");
+      this.traffic.dispatch("police", ZONE_R * 0.5, ZONE_R * 0.5);
+      this.npc.reportIncident(ZONE_R * 0.3, ZONE_R * 0.3, "crime");
+    }
   }
 
   private onCityRebuild(b: { x: number; z: number; h: number }): void {
@@ -609,6 +726,7 @@ export class Engine {
 
   private updatePlaying(dt: number, raw: number): void {
     if (take("pause")) this.hooks.onPauseRequest();
+    this.bossIntroT = Math.max(0, this.bossIntroT - raw);
 
     this.runTime += dt;
     this.shake *= Math.exp(-5.5 * raw);
@@ -1189,6 +1307,7 @@ export class Engine {
   /* ---------------- abilities ---------------- */
 
   private nearestEnemy(maxDist: number, cone: number): Enemy | null {
+    if (this.autoAim) maxDist *= 1.35;
     let best: Enemy | null = null;
     let bestD = maxDist;
     for (const e of this.enemies.list) {
@@ -1537,6 +1656,20 @@ export class Engine {
   /* ================= new v5 abilities ================= */
 
   /** METEOR CALL: a burning rock drops from orbit onto the aim point */
+  /** drop a meteor on a world target (ability + city events share this) */
+  private spawnMeteorAt(tx: number, tz: number): void {
+    const target = new THREE.Vector3(tx, Math.max(0, this.city.surfaceY(tx, tz)), tz);
+    const from = target.clone();
+    from.y += 240; from.x += 34; from.z -= 28;
+    const mesh = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(3.4, 1),
+      new THREE.MeshStandardMaterial({ color: 0xffa03c, emissive: 0xff5a1a, emissiveIntensity: 2.2, roughness: 0.6 }),
+    );
+    mesh.position.copy(from);
+    this.scene.add(mesh);
+    this.meteors.push({ active: true, t: 0, from, to: target, mesh });
+  }
+
   private doMeteor(): void {
     this.en -= EN_METEOR;
     this.cd.meteor = this.cdOf(CD_METEOR);
@@ -2505,7 +2638,24 @@ export class Engine {
   /* ---------------- viltrumite growth ---------------- */
 
   /** power multiplier from age — every year past 18: +3% damage (cap +150%) */
-  private powerMult(): number { return Math.min(2.5, 1 + (this.heroAge - 18) * 0.03); }
+  private powerMult(): number {
+    return Math.min(2.5, 1 + (this.heroAge - 18) * 0.03 + (this.level - 1) * 0.02);
+  }
+
+  /** XP → level-ups: heal + permanent small stat bump */
+  private gainXp(v: number): void {
+    this.xp += v;
+    const need = this.xpForLevel(this.level + 1);
+    if (this.xp >= need) {
+      this.level++;
+      this.hp = Math.min(this.hpMax(), this.hp + this.hpMax() * 0.35);
+      this.en = Math.min(100, this.en + 25);
+      audio.play("levelup", 1);
+      this.setMsg(`ارتقای سطح ${this.level} — قدرت بیشتر`, 2.2, "info");
+      this.fx.pillar(this.pos.x, 2, this.pos.z, 12, 0.8, 0x9fe8ff);
+    }
+  }
+  private xpForLevel(l: number): number { return Math.round(90 * Math.pow(l - 1, 1.45)); }
   /** speed multiplier from age (cap +45%) */
   private speedMult(): number { return Math.min(1.45, 1 + (this.heroAge - 18) * 0.012); }
   /** max hp from age (+2.5/yr, cap 250) */
@@ -2606,6 +2756,7 @@ export class Engine {
     const pts = Math.round(base * (1 + Math.min(40, this.combo) * 0.05));
     this.score += pts;
     this.addOd(7);
+    this.gainXp(Math.round(base * 0.5));
 
     const p = e.obj.position;
     const col =
@@ -2697,7 +2848,12 @@ export class Engine {
   private onDemolish(): void {
     this.score += 220;
     this.addCombo(1);
+    this.gainXp(30);
+    // the city reacts: panic wave + police + fire dispatch
     this.traffic.panicAt(this.pos.x, this.pos.z, 120);
+    this.npc.panicAt(this.pos.x, this.pos.z, 130);
+    this.npc.reportIncident(this.pos.x, this.pos.z, "crime");
+    this.traffic.dispatch("police", this.pos.x, this.pos.z);
   }
 
   private addCombo(n: number): void {
@@ -2755,6 +2911,7 @@ export class Engine {
     this.onResize();
     this.bloomOn = qp.bloom && this.fpsEma > 28;
     this.shakeEnabled = st.shake;
+    this.autoAim = st.autoAim;
     audio.setVolumes({ master: st.master, sfx: st.sfx, music: st.music });
   }
 
@@ -2773,6 +2930,7 @@ export class Engine {
       this.fx.update(dt, this.camera);
       this.updateEnvironment(dt);
     }
+    this.syncHud();
   }
 
   private setMsg(msg: string, dur: number, kind: "info" | "warn"): void {
@@ -2856,14 +3014,16 @@ export class Engine {
   private spawnWaveEnemy(): void {
     this.spawned++;
     const n = this.wave;
-    if (n % 5 === 0) { this.spawnAt("boss"); return; }
+    if (n % 5 === 0) { this.spawnAt("boss"); this.bossIntroT = 2.4; return; }
     const roll = Math.random();
     const list = this.enemies.list;
     const count = (k: EKind) => list.filter((e) => e.kind === k).length;
     let kind: EKind = "drone";
-    if (n >= 6 && roll > 0.9 && count("mech") < 1) kind = "mech";
+    if (n >= 7 && roll > 0.94 && count("titan") < 1) kind = "titan";
+    else if (n >= 6 && roll > 0.9 && count("mech") < 1) kind = "mech";
     else if (n >= 4 && roll > 0.82 && count("bomber") < 2) kind = "bomber";
     else if (n >= 3 && roll > 0.72 && count("gunship") < 2) kind = "gunship";
+    else if (n >= 2 && roll > 0.55 && count("interceptor") < 2) kind = "interceptor";
     else if (n >= 2 && roll > 0.52 && count("raptor") < 3) kind = "raptor";
     else if (roll > 0.3) kind = "seeker";
     this.spawnAt(kind);
@@ -2992,6 +3152,9 @@ export class Engine {
     h.combo = this.combo;
     h.comboT = this.comboT;
     h.kills = this.kills;
+    h.level = this.level;
+    h.xpNext = clamp01((this.xp - this.xpForLevel(this.level)) / Math.max(1, this.xpForLevel(this.level + 1) - this.xpForLevel(this.level)));
+    h.bossIntro = Math.max(0, this.bossIntroT);
     h.demolished = this.city.demolished;
     h.alt = Math.max(0, this.pos.y);
     h.spd = this.vel.length() * 3.6;

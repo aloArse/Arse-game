@@ -38,6 +38,9 @@ export interface HudState {
   weatherLabel: string;   // fa weather label
   ageNext: number;        // 0..1 progress to next birthday
   fps: number;
+  level: number;          // XP level
+  xpNext: number;         // 0..1 progress to next level
+  bossIntro: number;      // >0 while the warlord intro letterbox runs
 }
 
 export interface RunStats {
@@ -61,6 +64,7 @@ export function makeHud(): HudState {
     enCost: { blast: 4, dash: 12, slam: 32, cyclone: 18 },
     blocking: false, flurry: false,
     age: 18, power: 100, ageFlash: 0, bossName: "",
+    level: 1, xpNext: 0, bossIntro: 0,
     msg: "", msgT: 0, msgKind: "info",
     hurt: 0, time: 0,
     loadout: [], skin: "classic", zoneOut: false, inSpace: false, planet: "",

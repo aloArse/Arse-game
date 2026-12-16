@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import {
   X, Hand, Zap, Wind, ArrowDownToLine, Tornado, CloudLightning, Flame, Grab,
   Sparkles, Workflow, CircleDot, Rocket, Volume2, VolumeX, Gauge, RotateCcw,
-  Monitor, Vibrate, Activity, Check,
+  Monitor, Vibrate, Activity, Check, Move, Navigation, Crosshair,
 } from "lucide-react";
 import { ABILITIES, abilityById } from "../game/abilities";
 import { SKINS } from "../game3d/character";
@@ -199,8 +199,8 @@ export function SettingsPanel({ game, onClose, onToggleMute, muted }: {
       </button>
 
       <div className="mb-2 mt-4 font-hud text-[10px] tracking-widest text-white/40">گرافیک</div>
-      <div className="grid grid-cols-3 gap-1.5">
-        {([["low", "کم"], ["medium", "متوسط"], ["high", "بالا"]] as [Quality, string][]).map(([q, fa]) => (
+      <div className="grid grid-cols-4 gap-1.5">
+        {([["low", "کم"], ["medium", "متوسط"], ["high", "بالا"], ["ultra", "اولترا"]] as [Quality, string][]).map(([q, fa]) => (
           <button key={q} onClick={() => patch({ quality: q })}
             className={`quality-btn ${st.quality === q ? "quality-on" : ""}`}>
             <Monitor size={13} />
@@ -209,11 +209,20 @@ export function SettingsPanel({ game, onClose, onToggleMute, muted }: {
         ))}
       </div>
 
-      <div className="mb-2 mt-4 font-hud text-[10px] tracking-widest text-white/40">حالت نمایش</div>
+      <div className="mb-2 mt-4 font-hud text-[10px] tracking-widest text-white/40">کنترل</div>
+      <Slider icon={<Move size={14} />} label="حساسیت استیک حرکت" value={(st.sensMove - 0.5) / 1.1} onChange={(v) => patch({ sensMove: 0.5 + v * 1.1 })} />
+      <Slider icon={<Navigation size={14} />} label="حساسیت پد پرواز" value={(st.sensFlight - 0.5) / 1.1} onChange={(v) => patch({ sensFlight: 0.5 + v * 1.1 })} />
       <div className="grid grid-cols-2 gap-1.5">
+        <button onClick={() => patch({ autoAim: !st.autoAim })} className={`quality-btn ${st.autoAim ? "quality-on" : ""}`}>
+          <Crosshair size={13} /><span className="text-[10px] font-bold">هدف‌گیری خودکار</span>
+        </button>
         <button onClick={() => patch({ shake: !st.shake })} className={`quality-btn ${st.shake ? "quality-on" : ""}`}>
           <Vibrate size={13} /><span className="text-[10px] font-bold">لرزش دوربین</span>
         </button>
+      </div>
+
+      <div className="mb-2 mt-4 font-hud text-[10px] tracking-widest text-white/40">حالت نمایش</div>
+      <div className="grid grid-cols-2 gap-1.5">
         <button onClick={() => patch({ showFps: !st.showFps })} className={`quality-btn ${st.showFps ? "quality-on" : ""}`}>
           <Gauge size={13} /><span className="text-[10px] font-bold">نمایش FPS</span>
         </button>

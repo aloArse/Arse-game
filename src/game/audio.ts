@@ -107,6 +107,119 @@ class AudioEngine {
     this.startSequencer();
   }
 
+  /* ---------------- ambient loops (siren / rain / city hum) ---------------- */
+  private ambient: {
+    siren?: { osc: OscillatorNode; lfo: OscillatorNode; gain: GainNode; pan: StereoPannerNode };
+    rain?: { src: AudioBufferSourceNode; filt: BiquadFilterNode; gain: GainNode };
+    hum?: { osc: OscillatorNode; osc2: OscillatorNode; gain: GainNode };
+  } = {};
+
+  /** continuous siren (police/ambulance/firetruck) — 0..1 total activity near the player */
+  setSiren(level: number, pan = 0): void {
+    this.ensure();
+    if (!this.ctx || !this.sfxBus || !this.noiseBuf) return;
+    const t = this.ctx.currentTime;
+    let s = this.ambient.siren;
+    if (!s) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.value = 720;
+      const lfo = this.ctx.createOscillator();
+      lfo.type = "triangle";
+      lfo.frequency.value = 1.6; // wail cycle
+      const lg = this.ctx.createGain();
+      lg.gain.value = 260;
+      lfo.connect(lg).connect(osc.frequency);
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = "bandpass";
+      filt.frequency.value = 900;
+      filt.Q.value = 2.5;
+      const pan = this.ctx.createStereoPanner();
+      osc.connect(filt).connect(gain).connect(pan).connect(this.sfxBus);
+      osc.start();
+      lfo.start();
+      s = this.ambient.siren = { osc, lfo, gain, pan };
+    }
+    const target = Math.min(0.34, level * 0.34);
+    s.gain.gain.setTargetAtTime(target, t, 0.3);
+    s.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, pan)), t, 0.4);
+  }
+
+  /** rain loop — 0..1 intensity */
+  setRain(level: number): void {
+    this.ensure();
+    if (!this.ctx || !this.sfxBus || !this.noiseBuf) return;
+    const t = this.ctx.currentTime;
+    let r = this.ambient.rain;
+    if (!r) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuf!;
+      src.loop = true;
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = "bandpass";
+      filt.frequency.value = 2400;
+      filt.Q.value = 0.6;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      src.connect(filt).connect(gain).connect(this.sfxBus);
+      src.start();
+      r = this.ambient.rain = { src, filt, gain };
+    }
+    r.gain.gain.setTargetAtTime(level * 0.16, t, 1.2);
+    r.filt.frequency.setTargetAtTime(1800 + level * 1600, t, 1.5);
+  }
+
+  /** distant city hum — always on, louder at street level */
+  setCity(level: number): void {
+    this.ensure();
+    if (!this.ctx || !this.sfxBus) return;
+    const t = this.ctx.currentTime;
+    let h = this.ambient.hum;
+    if (!h) {
+      const osc = this.ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.value = 56;
+      const osc2 = this.ctx.createOscillator();
+      osc2.type = "sine";
+      osc2.frequency.value = 112.5;
+      const filt = this.ctx.createBiquadFilter();
+      filt.type = "lowpass";
+      filt.frequency.value = 300;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      osc.connect(filt);
+      osc2.connect(filt);
+      filt.connect(gain).connect(this.sfxBus);
+      osc.start();
+      osc2.start();
+      h = this.ambient.hum = { osc, osc2, gain };
+    }
+    h.gain.gain.setTargetAtTime(Math.min(0.1, level * 0.1), t, 2);
+  }
+
+  /** deep rolling thunder after a lightning strike */
+  thunder(): void {
+    this.ensure();
+    if (!this.ctx || !this.sfxBus || !this.noiseBuf) return;
+    const t = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuf!;
+    src.playbackRate.value = 0.31;
+    const f = this.ctx.createBiquadFilter();
+    f.type = "lowpass";
+    f.frequency.setValueAtTime(320, t);
+    f.frequency.exponentialRampToValueAtTime(48, t + 2.6);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.5, t + 0.14);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 3.4);
+    src.connect(f).connect(g).connect(this.sfxBus);
+    src.start(t);
+    src.stop(t + 3.6);
+  }
+
   setMuted(m: boolean): void {
     this.muted = m;
     this.applyVolumes();

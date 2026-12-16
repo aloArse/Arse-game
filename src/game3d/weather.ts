@@ -5,7 +5,7 @@
 
 import * as THREE from "three";
 
-export type WeatherName = "clear" | "scattered" | "overcast" | "storm";
+export type WeatherName = "clear" | "scattered" | "overcast" | "fog" | "drizzle" | "storm";
 
 const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
@@ -28,11 +28,13 @@ const DAY: { t: number; p: SkyPalette }[] = [
 ];
 
 /** how each weather front modifies the sky */
-const FRONT: Record<WeatherName, { dim: number; desat: number; cloudOp: number; deckOp: number; rain: number; boltChance: number }> = {
-  clear:     { dim: 1.0,  desat: 0.0,  cloudOp: 0.5,  deckOp: 0.55, rain: 0,    boltChance: 0 },
-  scattered: { dim: 0.92, desat: 0.15, cloudOp: 0.85, deckOp: 0.8,  rain: 0,    boltChance: 0 },
-  overcast:  { dim: 0.72, desat: 0.45, cloudOp: 1.0,  deckOp: 1.05, rain: 0.15, boltChance: 0 },
-  storm:     { dim: 0.5,  desat: 0.62, cloudOp: 1.15, deckOp: 1.25, rain: 1,    boltChance: 1 },
+const FRONT: Record<WeatherName, { dim: number; desat: number; cloudOp: number; deckOp: number; rain: number; boltChance: number; fogMul: number; wind: number }> = {
+  clear:     { dim: 1.0,  desat: 0.0,  cloudOp: 0.5,  deckOp: 0.55, rain: 0,    boltChance: 0, fogMul: 1,   wind: 0.25 },
+  scattered: { dim: 0.92, desat: 0.15, cloudOp: 0.85, deckOp: 0.8,  rain: 0,    boltChance: 0, fogMul: 1,   wind: 0.45 },
+  overcast:  { dim: 0.72, desat: 0.45, cloudOp: 1.0,  deckOp: 1.05, rain: 0.15, boltChance: 0, fogMul: 1.5, wind: 0.55 },
+  fog:       { dim: 0.6,  desat: 0.55, cloudOp: 0.9,  deckOp: 0.7,  rain: 0,    boltChance: 0, fogMul: 5.5, wind: 0.15 },
+  drizzle:   { dim: 0.66, desat: 0.4,  cloudOp: 1.05, deckOp: 1.0,  rain: 0.45, boltChance: 0, fogMul: 2.6, wind: 0.6 },
+  storm:     { dim: 0.5,  desat: 0.62, cloudOp: 1.15, deckOp: 1.25, rain: 1,    boltChance: 1, fogMul: 1.8, wind: 1 },
 };
 
 function cloudPuffTexture(): THREE.CanvasTexture {
@@ -119,6 +121,9 @@ export class Weather {
     horizon: new THREE.Color(0xff9a5a),
     night: 0,                    // 0 day … 1 night
     label: "روز",
+    rain: 0,                     // 0..1 precipitation (wet roads, rain SFX)
+    wind: 0.2,                   // 0..1 (tree sway, cape flutter)
+    fogC: 1,                     // fog density multiplier (heavy in "fog" front)
   };
 
   constructor(scene: THREE.Scene, quality: number) {
@@ -289,13 +294,13 @@ export class Weather {
   private rollWeather(): void {
     const r = Math.random();
     if (this.weather === "storm") {
-      this.setWeather(r < 0.55 ? "overcast" : "scattered");
+      this.setWeather(r < 0.4 ? "overcast" : r < 0.55 ? "scattered" : r < 0.7 ? "fog" : "drizzle");
     } else if (this.weather === "overcast") {
-      this.setWeather(r < 0.35 ? "storm" : r < 0.7 ? "scattered" : "clear");
+      this.setWeather(r < 0.3 ? "storm" : r < 0.55 ? "drizzle" : r < 0.8 ? "scattered" : "fog");
     } else if (this.weather === "scattered") {
       this.setWeather(r < 0.3 ? "overcast" : r < 0.55 ? "clear" : "scattered");
     } else {
-      this.setWeather(r < 0.4 ? "scattered" : r < 0.6 ? "overcast" : "clear");
+      this.setWeather(r < 0.35 ? "scattered" : r < 0.6 ? "overcast" : r < 0.75 ? "fog" : "clear");
     }
   }
 
@@ -321,7 +326,10 @@ export class Weather {
     g(a.p.bot, b.p.bot, this.out.horizon);
     this.out.sunI = lerp(a.p.sunI, b.p.sunI, k) * lerp(1, f.dim, 0.85);
     this.out.ambI = lerp(a.p.ambI, b.p.ambI, k) * lerp(1, f.dim, 0.5);
-    this.out.fogD = lerp(a.p.fogD, b.p.fogD, k) * lerp(1, 1.5, f.desat);
+    this.out.fogD = lerp(a.p.fogD, b.p.fogD, k) * lerp(1, 1.5, f.desat) * f.fogMul;
+    this.out.rain = f.rain * this.wBlend;
+    this.out.wind = f.wind;
+    this.out.fogC = f.fogMul;
     let night = 0;
     if (t >= 0.86 || t <= 0.05) night = 1;
     else if (t > 0.05 && t < 0.2) night = 1 - (t - 0.05) / 0.15;

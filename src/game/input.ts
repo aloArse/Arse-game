@@ -39,6 +39,8 @@ export function clearAll(): void {
 
 const DEAD = 0.12;
 
+import { settings } from "./settings";
+
 /**
  * Move input from stick or keyboard; y+ means "forward/away from camera".
  * Applies a dead-zone and an expo response curve so small stick movements
@@ -53,9 +55,9 @@ export function moveAxis(): { x: number; y: number; mag: number } {
 
   if (pad.active) {
     if (l <= DEAD) return { x: 0, y: 0, mag: 0 };
-    // rescale past the dead-zone, then apply expo
+    // rescale past the dead-zone, then apply expo + user sensitivity
     const t = (l - DEAD) / (1 - DEAD);
-    const curved = t * t * 0.55 + t * 0.45;
+    const curved = Math.min(1, (t * t * 0.55 + t * 0.45) * settings.get().sensMove);
     const k = curved / l;
     x *= k; y *= k; l = curved;
   }
@@ -65,8 +67,8 @@ export function moveAxis(): { x: number; y: number; mag: number } {
 /** vertical thrust: +1 up, -1 down (flight stick overrides buttons) */
 export function vertAxis(): number {
   if (pad2.active && pad2.mag > 0.14) {
-    // screen y+ = down → thrust down
-    const t = -(pad2.y);
+    // screen y+ = down → thrust down (scaled by flight sensitivity)
+    const t = -(pad2.y) * settings.get().sensFlight;
     return Math.abs(t) < 0.14 ? 0 : Math.sign(t) * Math.min(1, (Math.abs(t) - 0.14) / 0.72);
   }
   const up = hold.up || touch.up;
@@ -77,7 +79,7 @@ export function vertAxis(): number {
 /** lateral thrust from the flight stick: -1 left … +1 right (camera-relative) */
 export function strafeAxis(): number {
   if (!pad2.active || pad2.mag <= 0.14) return 0;
-  const t = pad2.x;
+  const t = pad2.x * settings.get().sensFlight;
   return Math.abs(t) < 0.14 ? 0 : Math.sign(t) * Math.min(1, (Math.abs(t) - 0.14) / 0.72);
 }
 

@@ -242,6 +242,8 @@ export class City {
   private scratchC: Building[] = [];
   /** engine hooks a listener here to play the reconstruction fanfare */
   onRebuild?: (b: Building) => void;
+  /** asphalt material — engine glosses it when it rains */
+  groundMat?: THREE.MeshStandardMaterial;
   private beams: THREE.Mesh[] = [];
   private beamFor = new Map<number, THREE.Mesh>();
 
@@ -292,9 +294,11 @@ export class City {
 
     // ground
     const gTex = groundTexture();
+    const groundMat = new THREE.MeshStandardMaterial({ map: gTex, roughness: 0.95, metalness: 0.05, color: 0x9aa0b4 });
+    this.groundMat = groundMat;
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(CELL * GRID * 3, CELL * GRID * 3),
-      new THREE.MeshStandardMaterial({ map: gTex, roughness: 0.95, metalness: 0.05, color: 0x9aa0b4 }),
+      groundMat,
     );
     gTex.repeat.set(GRID * 3, GRID * 3);
     ground.rotation.x = -Math.PI / 2;

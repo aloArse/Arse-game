@@ -38,6 +38,10 @@ export default function Hud({ game, muted, onToggleMute, onOpenPanel }: {
   const planetEl = useRef<HTMLDivElement>(null);
   const fpsEl = useRef<HTMLSpanElement>(null);
   const ageBar = useRef<HTMLDivElement>(null);
+  const lvlEl = useRef<HTMLSpanElement>(null);
+  const lvlBar = useRef<HTMLDivElement>(null);
+  const lbTop = useRef<HTMLDivElement>(null);
+  const lbBot = useRef<HTMLDivElement>(null);
   const st = useRef({ ghost: 1, combo: 0, msg: "" });
   const [msize, setMsize] = useState(112);
   useEffect(() => {
@@ -114,6 +118,16 @@ export default function Hud({ game, muted, onToggleMute, onOpenPanel }: {
         ageEl.current.textContent = `سن ${hud.age} · قدرت ${hud.power}٪`;
       }
       if (ageBar.current) ageBar.current.style.transform = `scaleX(${Math.max(0, Math.min(1, hud.ageNext))})`;
+      if (lvlEl.current) lvlEl.current.textContent = `LVL ${hud.level}`;
+      if (lvlBar.current) lvlBar.current.style.transform = `scaleX(${Math.max(0, Math.min(1, hud.xpNext))})`;
+      if (lbTop.current && lbBot.current) {
+        const lb = Math.min(1, hud.bossIntro / 2.4);
+        const h = `${(lb * 11).toFixed(1)}vh`;
+        lbTop.current.style.height = h;
+        lbBot.current.style.height = h;
+        lbTop.current.style.opacity = lb > 0.02 ? "1" : "0";
+        lbBot.current.style.opacity = lb > 0.02 ? "1" : "0";
+      }
       if (zoneEl.current) {
         zoneEl.current.style.opacity = hud.zoneOut ? "1" : "0";
         zoneEl.current.style.transform = hud.zoneOut ? "translate(-50%,0) scale(1)" : "translate(-50%,0) scale(0.85)";
@@ -190,10 +204,18 @@ export default function Hud({ game, muted, onToggleMute, onOpenPanel }: {
               <Flame size={12} className="shrink-0 text-amber-300" fill="currentColor" />
             </div>
           </div>
-          <div ref={ageWrap} className="chip self-start rounded-lg px-2.5 py-1 transition-all duration-300" style={{ width: "fit-content" }}>
-            <span ref={ageEl} className="font-hud whitespace-nowrap text-[11px] font-bold tracking-[0.12em] text-emerald-200">سن 18 · قدرت 100٪</span>
-            <div className="bar-shell mt-0.5 h-[3px] w-full">
-              <div ref={ageBar} className="bar-fill origin-right" style={{ background: "linear-gradient(90deg,#41e8a0,#9fe8ff)" }} />
+          <div className="portrait:mt-2" style={{ display: "flex", gap: "0.5rem", flexDirection: "column", width: "fit-content" }}>
+            <div ref={ageWrap} className="chip rounded-lg px-2.5 py-1 transition-all duration-300" style={{ width: "fit-content" }}>
+              <span ref={ageEl} className="font-hud whitespace-nowrap text-[11px] font-bold tracking-[0.12em] text-emerald-200">سن 18 · قدرت 100٪</span>
+              <div className="bar-shell mt-0.5 h-[3px] w-full">
+                <div ref={ageBar} className="bar-fill origin-right" style={{ background: "linear-gradient(90deg,#41e8a0,#9fe8ff)" }} />
+              </div>
+            </div>
+            <div className="chip rounded-lg px-2.5 py-1" style={{ width: "fit-content" }}>
+              <span ref={lvlEl} className="font-hud whitespace-nowrap text-[11px] font-bold tracking-[0.14em] text-amber-200">LVL 1</span>
+              <div className="bar-shell mt-0.5 h-[3px] w-full">
+                <div ref={lvlBar} className="bar-fill origin-right" style={{ background: "linear-gradient(90deg,#ffd23f,#ff7a3c)" }} />
+              </div>
             </div>
           </div>
         </div>
@@ -328,6 +350,10 @@ export default function Hud({ game, muted, onToggleMute, onOpenPanel }: {
         ref={msgEl}
         className="absolute left-1/2 top-[20%] -translate-x-1/2 whitespace-nowrap text-center font-display text-[clamp(1rem,4.2vw,2.1rem)] tracking-[0.2em] opacity-0"
       />
+
+      {/* ---------- cinematic boss-intro letterbox ---------- */}
+      <div ref={lbTop} className="letterbox" style={{ top: 0 }} />
+      <div ref={lbBot} className="letterbox" style={{ bottom: 0 }} />
     </div>
   );
 }

@@ -5,7 +5,7 @@ import { Rig, POSES, type Palette, type Pose } from "./character";
 import type { FX } from "./fx";
 import type { City } from "./city";
 
-export type EKind = "drone" | "seeker" | "raptor" | "gunship" | "bomber" | "mech" | "boss";
+export type EKind = "drone" | "seeker" | "raptor" | "gunship" | "bomber" | "mech" | "interceptor" | "titan" | "boss";
 export type BossClass = "brute" | "blade" | "commander";
 
 /** the three warlords — rotate every 5th wave, escalating */
@@ -78,6 +78,9 @@ export interface Enemy {
   combo: number;         // multi-hit chain counter
   dashN: number;         // remaining dashes in a blade chain
   tele: { x: number; z: number; t: number; fired: boolean } | null; // judgement telegraph
+  dodgeT: number;        // cooldown of the evasion instinct
+  retreat: boolean;      // pulling back at low health
+  volley: number;        // interceptor burst counter
 }
 
 export interface EnemyCtx {
@@ -102,6 +105,14 @@ export interface EnemyCtx {
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
+
+
+/** lateral component of velocity (for interceptor banking) */
+function clampXZ(v: THREE.Vector3, side: number): number {
+  const l = Math.hypot(v.x, v.z);
+  return Math.min(1, l / 40) * side;
+}
+
 const _q = new THREE.Quaternion();
 const UP = new THREE.Vector3(0, 1, 0);
 const FWD = new THREE.Vector3(0, 0, 1);
@@ -642,6 +653,88 @@ function buildMech(): { obj: THREE.Group; core: THREE.Mesh; spin: THREE.Mesh[] }
 
 /* ---------------- manager ---------------- */
 
+
+/* ---------- INTERCEPTOR: fast aerial fighter ---------- */
+function buildInterceptor(): { obj: THREE.Group; core: THREE.Mesh | null; spin: THREE.Mesh[] } {
+  const g = new THREE.Group();
+  const hull = new THREE.Mesh(
+    new THREE.ConeGeometry(0.55, 3.2, 6),
+    new THREE.MeshStandardMaterial({ color: 0x2a3348, roughness: 0.35, metalness: 0.7 }),
+  );
+  hull.rotation.x = Math.PI / 2; // nose +Z
+  g.add(hull);
+  const wingMat = new THREE.MeshStandardMaterial({ color: 0x3c4a66, roughness: 0.4, metalness: 0.6 });
+  for (const s of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 0.9), wingMat);
+    wing.position.set(s * 1.3, 0, -0.3);
+    wing.rotation.z = s * -0.35;
+    g.add(wing);
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.0, 0.8), wingMat);
+    fin.position.set(0, 0.6, -1.0);
+    g.add(fin);
+  }
+  const glowMat = new THREE.MeshStandardMaterial({ color: 0x2ee6ff, emissive: 0x2ee6ff, emissiveIntensity: 2.4 });
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6), glowMat);
+  core.position.z = -1.5;
+  g.add(core);
+  for (const s of [-1, 1]) {
+    const strip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 1.6), glowMat);
+    strip.position.set(s * 0.55, 0.1, -1.1);
+    g.add(strip);
+  }
+  return { obj: g, core, spin: [] };
+}
+
+/* ---------- TITAN: giant siege mech ---------- */
+function buildTitan(): { obj: THREE.Group; core: THREE.Mesh | null; spin: THREE.Mesh[] } {
+  const g = new THREE.Group();
+  const armor = new THREE.MeshStandardMaterial({ color: 0x3a4054, roughness: 0.5, metalness: 0.65 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x20242f, roughness: 0.6, metalness: 0.5 });
+  const glow = new THREE.MeshStandardMaterial({ color: 0xff7a3c, emissive: 0xff5a1a, emissiveIntensity: 2.2 });
+
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(4.6, 3.4, 3.0), armor);
+  torso.position.y = 7.2;
+  g.add(torso);
+  const pelvis = new THREE.Mesh(new THREE.BoxGeometry(2.8, 1.4, 2.2), dark);
+  pelvis.position.y = 5.2;
+  g.add(pelvis);
+  for (const s of [-1, 1]) {
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(1.5, 10, 8), armor);
+    shoulder.position.set(s * 3.1, 8.4, 0);
+    g.add(shoulder);
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.7, 3.4, 4, 8), dark);
+    arm.position.set(s * 3.1, 6.4, 0);
+    g.add(arm);
+    const fist = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.8, 1.8), armor);
+    fist.position.set(s * 3.1, 4.3, 0.4);
+    g.add(fist);
+    // legs (two-segment)
+    const thigh = new THREE.Mesh(new THREE.CapsuleGeometry(0.95, 2.6, 4, 8), dark);
+    thigh.position.set(s * 1.15, 3.4, 0);
+    g.add(thigh);
+    const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.75, 2.6, 4, 8), dark);
+    shin.position.set(s * 1.15, 0.9, 0);
+    g.add(shin);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.8, 2.6), armor);
+    foot.position.set(s * 1.15, 0.4, 0.5);
+    g.add(foot);
+  }
+  const head = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.1, 1.6), armor);
+  head.position.set(0, 9.4, 0.8);
+  g.add(head);
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.8, 10, 8), glow);
+  core.position.set(0, 7.4, 1.6);
+  g.add(core);
+  // shoulder cannons
+  for (const s of [-1, 1]) {
+    const cannon = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.42, 3.2, 8), dark);
+    cannon.rotation.x = Math.PI / 2;
+    cannon.position.set(s * 3.1, 9.6, -0.6);
+    g.add(cannon);
+  }
+  return { obj: g, core, spin: [] };
+}
+
 export class Enemies {
   list: Enemy[] = [];
   boss: Enemy | null = null;
@@ -683,6 +776,14 @@ export class Enemies {
       const m = buildMech();
       obj = m.obj; core = m.core; rotors = m.spin;
       hp = 260 * hpMult; r = 2.8;
+    } else if (kind === "interceptor") {
+      const m = buildInterceptor();
+      obj = m.obj; core = m.core; rotors = m.spin;
+      hp = 60 * hpMult; r = 2.0;
+    } else if (kind === "titan") {
+      const m = buildTitan();
+      obj = m.obj; core = m.core; rotors = m.spin;
+      hp = 520 * hpMult; r = 4.4;
     } else {
       const bt = BOSS_TYPES[Math.abs(bossIdx ?? 0) % BOSS_TYPES.length];
       rig = new Rig(bt.pal, bt.scale);
@@ -734,6 +835,7 @@ export class Enemies {
       targetBuilding: null,
       doors,
       combo: 0, dashN: 0, tele: null,
+      dodgeT: 0, retreat: false, volley: 0,
     };
     if (bossType) {
       e.bossClass = bossType.cls;
@@ -742,6 +844,8 @@ export class Enemies {
     if (kind === "raptor") e.state = "lineup";
     if (kind === "bomber") e.state = "cruise";
     if (kind === "mech") e.state = "advance";
+    if (kind === "interceptor") { e.state = "runIn"; e.v.set(0, 0, -40); }
+    if (kind === "titan") e.state = "advance";
     this.list.push(e);
     if (kind === "boss") this.boss = e;
     return e;
@@ -837,6 +941,29 @@ export class Enemies {
       const dist = _v1.length() || 1;
       _v1.divideScalar(dist);   // unit vector toward hero
 
+      // ---- shared AI instincts: evade hero dashes, retreat when crippled ----
+      if (e.kind !== "seeker" && e.kind !== "boss" && e.kind !== "titan") {
+        e.dodgeT -= ctx.dt;
+        // hero closing in fast → sidestep perpendicular
+        const closing = ctx.heroVel.length() > 95 && dist < 55 && dist > 10;
+        if (closing && e.dodgeT <= 0) {
+          e.dodgeT = 1.6;
+          e.strafe *= -1;
+          _v3.crossVectors(UP, _v1).normalize();
+          e.v.addScaledVector(_v3, e.strafe * 34);
+          e.v.y += 12;
+          ctx.fx.jet(e.obj.position.x, e.obj.position.y, e.obj.position.z,
+            _v3.x * e.strafe, 0.4, _v3.z * e.strafe, 0xffe27a, 4, 12, 0.3, 0.26, 0.2);
+        }
+        // nearly dead → keep distance, circle wider
+        if (e.hp < e.maxHp * 0.22) {
+          e.retreat = true;
+          e.v.addScaledVector(_v1, -26 * ctx.dt);
+        } else if (e.retreat && e.hp > e.maxHp * 0.4) {
+          e.retreat = false;
+        }
+      }
+
       switch (e.kind) {
         case "drone": this.updateDrone(e, ctx, dist, _v1); break;
         case "seeker": this.updateSeeker(e, ctx, dist, _v1); break;
@@ -844,6 +971,8 @@ export class Enemies {
         case "gunship": this.updateGunship(e, ctx, dist, _v1); break;
         case "bomber": this.updateBomber(e, ctx, dist, _v1); break;
         case "mech": this.updateMech(e, ctx, dist, _v1); break;
+        case "interceptor": this.updateInterceptor(e, ctx, dist, _v1); break;
+        case "titan": this.updateTitan(e, ctx, dist, _v1); break;
         case "boss": this.updateBoss(e, ctx, dist, _v1); break;
       }
 
@@ -862,10 +991,11 @@ export class Enemies {
         if (dist < cr) {
           const dmg =
             e.kind === "boss" ? 17 :
-              e.kind === "mech" ? 14 :
-                e.kind === "raptor" ? (e.state === "dive" ? 15 : 7) :
-                  e.kind === "gunship" ? 12 :
-                    e.kind === "bomber" ? 10 : 9;
+              e.kind === "titan" ? 16 :
+                e.kind === "mech" ? 14 :
+                  e.kind === "raptor" ? (e.state === "dive" ? 15 : 7) :
+                    e.kind === "gunship" ? 12 :
+                      e.kind === "bomber" ? 10 : 9;
           ctx.hitPlayer(dmg, e.obj.position);
           e.v.addScaledVector(_v1, -22);
         }
@@ -1291,6 +1421,119 @@ export class Enemies {
   }
 
   /* ================= warlord AI — three distinct boss fights ================= */
+
+
+  /* ---------- INTERCEPTOR: strafing runs with rapid laser bursts ---------- */
+  private updateInterceptor(e: Enemy, ctx: EnemyCtx, dist: number, toHero: THREE.Vector3): void {
+    const { dt } = ctx;
+    e.stateT += dt;
+
+    const yaw = Math.atan2(e.v.x, e.v.z);
+    e.obj.rotation.y = lerpAngle(e.obj.rotation.y, yaw, Math.min(1, dt * 5));
+    e.obj.rotation.z = -clampXZ(e.v, e.strafe) * 0.6; // bank into turns
+    if (e.core) e.core.scale.setScalar(e.state === "fire" ? 1.4 + Math.sin(e.t * 40) * 0.5 : 1);
+
+    switch (e.state) {
+      case "runIn": {
+        // dive at the hero in a wide arc
+        e.v.addScaledVector(toHero, 60 * dt);
+        if (e.v.length() > 64) e.v.setLength(64);
+        e.v.y += ((ctx.hero.y + 6) - e.obj.position.y) * 1.4 * dt;
+        if (dist < 46) { e.state = "fire"; e.stateT = 0; e.volley = 6; }
+        break;
+      }
+      case "fire": {
+        // stick near the hero briefly, spraying
+        e.v.addScaledVector(toHero, (dist - 26) * 0.8 * dt);
+        _v3.crossVectors(UP, toHero).normalize().multiplyScalar(e.strafe * 20 * dt);
+        e.v.add(_v3);
+        e.v.multiplyScalar(Math.exp(-1.8 * dt));
+        e.fireT -= dt;
+        if (e.fireT <= 0 && e.volley > 0) {
+          e.volley--;
+          e.fireT = 0.11;
+          _v2.copy(toHero).addScaledVector(ctx.heroVel, 0.006);
+          _v2.x += (Math.random() - 0.5) * 0.09;
+          _v2.y += (Math.random() - 0.5) * 0.07;
+          _v2.z += (Math.random() - 0.5) * 0.09;
+          _v2.normalize();
+          const muzzle = e.obj.position.clone().addScaledVector(_v2, 2);
+          ctx.shoot(muzzle, _v2, 110, 5, 0x2ee6ff, 0.3);
+          ctx.sfx("zap", 0.3);
+        }
+        if (e.volley <= 0) { e.state = "breakOff"; e.stateT = 0; e.strafe *= -1; }
+        break;
+      }
+      case "breakOff": {
+        // climb away in a banking loop, then re-attack
+        e.v.y += 42 * dt;
+        _v3.crossVectors(UP, e.v).normalize();
+        if (_v3.lengthSq() < 0.01) _v3.set(1, 0, 0);
+        e.v.addScaledVector(_v3, e.strafe * 40 * dt);
+        if (e.v.length() > 70) e.v.setLength(70);
+        if (e.stateT > 1.3) { e.state = "runIn"; e.stateT = 0; }
+        break;
+      }
+    }
+  }
+
+  /* ---------- TITAN: giant artillery mech ---------- */
+  private updateTitan(e: Enemy, ctx: EnemyCtx, dist: number, toHero: THREE.Vector3): void {
+    const { dt } = ctx;
+    const toH = toHero;
+    void dist;
+    e.stateT += dt;
+
+    // heavy gait bob
+    e.obj.position.y += Math.sin(e.t * 1.2 + e.seed) * 0.7 * dt;
+    e.obj.rotation.z = Math.sin(e.t * 1.2) * 0.05;
+
+    const yaw = Math.atan2(toH.x, toH.z);
+    e.obj.rotation.y = lerpAngle(e.obj.rotation.y, yaw, Math.min(1, dt * 1.2));
+    if (e.core) e.core.scale.setScalar(1 + Math.sin(e.t * 2.4) * 0.2 + (e.state === "bombard" ? 0.8 : 0));
+
+    switch (e.state) {
+      case "advance": {
+        // slow inexorable walk toward the arena center / hero
+        const want = 70;
+        e.v.addScaledVector(toH, (dist - want) * 0.1 * dt);
+        e.v.multiplyScalar(Math.exp(-0.9 * dt));
+        if (e.v.length() > 9) e.v.setLength(9);
+        if (e.stateT > 2.6) { e.state = "bombard"; e.stateT = 0; ctx.sfx("charge", 1); }
+        break;
+      }
+      case "bombard": {
+        e.v.multiplyScalar(Math.exp(-4 * dt));
+        // twin shoulder cannons + a ground strike on the hero's position
+        if (e.stateT > 1.1 && !e.tele) {
+          e.tele = { x: ctx.hero.x, z: ctx.hero.z, t: 1.4, fired: false };
+        }
+        if (e.tele) {
+          e.tele.t -= dt;
+          if (e.tele.t <= 0 && !e.tele.fired) {
+            e.tele.fired = true;
+            ctx.blastAt(e.tele.x, e.tele.z, 15, 18);
+            ctx.shake(7);
+            ctx.sfx("boom", 1);
+            e.tele = null;
+            e.state = "advance";
+            e.stateT = -0.8;
+          }
+        }
+        if (e.stateT > 0.6 && e.stateT < 0.75) {
+          // cannon shot
+          _v2.copy(toH).addScaledVector(ctx.heroVel, 0.014).normalize();
+          const muzzle = e.obj.position.clone();
+          muzzle.y += 9.2;
+          muzzle.addScaledVector(_v2, 2.4);
+          ctx.shoot(muzzle, _v2, 62, 14, 0xff5a1a, 0.9);
+          ctx.fx.jet(muzzle.x, muzzle.y, muzzle.z, _v2.x, _v2.y, _v2.z, 0xffb054, 12, 22, 0.7, 0.5, 0.34);
+          ctx.sfx("boom", 0.6);
+        }
+        break;
+      }
+    }
+  }
 
   private updateBoss(e: Enemy, ctx: EnemyCtx, dist: number, toHero: THREE.Vector3): void {
     switch (e.bossClass) {

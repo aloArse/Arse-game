@@ -66,19 +66,34 @@ export default function Minimap({ game, size = 118 }: { game: Engine; size?: num
         }
       }
 
-      // traffic
-      g.fillStyle = "rgba(220,230,255,0.55)";
+      // traffic + emergency vehicles (flashing red/blue)
+      const blink = Math.floor(t / 160) % 2 === 0;
       for (const c of e.traffic.cars) {
         const cx = c.axis === 0 ? c.t : c.lane;
         const cz = c.axis === 0 ? c.lane : c.t;
+        g.fillStyle = c.emergency ? (blink ? "#4488ff" : "#ff4444") : "rgba(220,230,255,0.55)";
         g.fillRect(px(cx) - dpr, pz(cz) - dpr, 2 * dpr, 2 * dpr);
+      }
+
+      // police / firefighter NPCs responding
+      for (const n of e.npc.npcs) {
+        if (n.role === "civilian" || !n.mesh.visible) continue;
+        if (n.state !== "investigate" && n.state !== "respond" && n.state !== "aim" && n.state !== "spray") continue;
+        g.fillStyle = n.role === "cop" ? "#5a9cff" : n.role === "firefighter" ? "#ff7a3c" : "#9fe85a";
+        g.beginPath();
+        g.arc(px(n.x), pz(n.z), 1.6 * dpr, 0, Math.PI * 2);
+        g.fill();
       }
 
       // enemies
       for (const en of e.enemies.list) {
         if (en.dead) continue;
-        const r = en.kind === "boss" ? 3.4 : en.kind === "mech" ? 2.6 : 1.8;
-        g.fillStyle = en.kind === "boss" ? "#ff4757" : en.kind === "mech" ? "#ff8a3c" : "#ff9a6a";
+        const r = en.kind === "boss" ? 3.4 : en.kind === "titan" ? 3.0 : en.kind === "mech" ? 2.6 : en.kind === "interceptor" ? 2.0 : 1.8;
+        g.fillStyle =
+          en.kind === "boss" ? "#ff4757" :
+            en.kind === "titan" ? "#ff6a2a" :
+              en.kind === "mech" ? "#ff8a3c" :
+                en.kind === "interceptor" ? "#2ee6ff" : "#ff9a6a";
         g.beginPath();
         g.arc(px(en.obj.position.x), pz(en.obj.position.z), r * dpr, 0, Math.PI * 2);
         g.fill();
