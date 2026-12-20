@@ -105,6 +105,7 @@ export class Engine {
   npc!: NpcSystem;
   street!: Street;
   private lightClock = 0;
+  private jetT = 0;
   private fireCount = 0;
   /** auto-aim assist from settings */
   private autoAim = true;
@@ -1053,6 +1054,11 @@ export class Engine {
         this.vel.y = 0;
         this.grounded = true;
         if (wasAir && fallSpd < -34) this.groundImpact();
+        else if (wasAir && fallSpd < -9) {
+          // controlled landings still read: crouch-recover + squash
+          this.rig.playClip("land", 1.6);
+          this.rig.squash(clamp((-fallSpd - 9) / 60, 0.12, 0.4));
+        }
         // ground friction
         this.vel.x *= Math.exp(-3.2 * dt);
         this.vel.z *= Math.exp(-3.2 * dt);
@@ -1100,7 +1106,7 @@ export class Engine {
     }
     // sonic boom
     if (speed > 92 && this.cruise > 0.92 && Math.random() < dt * 1.6) {
-      this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffffff, 13, 0.42, false, 1.1);
+      this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffffff, 10, 0.32, false, 1.1);
       audio.play("dash", 0.34);
     }
 
@@ -1136,8 +1142,8 @@ export class Engine {
         this.score += hits * 14;
         this.shake = Math.max(this.shake, this.dashT > 0 ? 9 : 6.5);
         this.stopT = Math.max(this.stopT, 0.045);
-        this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffd0a0, 7, 0.22);
-        this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffe0b0, 20, 0.4, false, 1.3);
+        this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffd0a0, 4.5, 0.18);
+        this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffe0b0, 14, 0.34, false, 1.3);
         audio.play("boom", 0.8);
         if (this.dashT <= 0) this.vel.multiplyScalar(0.86);
         this.addCombo(1);
@@ -1206,8 +1212,11 @@ export class Engine {
     else if (this.grabbed) { pose = POSES.grab; blend = 14; }
     else if (this.blastT > 0) { pose = POSES.blast; blend = 14; }
     else if (this.hurtT > 0) { pose = POSES.hurt; blend = 12; }
-    else if (this.flyK > 0.55) { pose = this.cruise > 0.5 ? POSES.fist : POSES.fly; blend = 7; }
-    else if (this.flyK > 0.12) { pose = POSES.fly; blend = 6; }
+    else if (this.flyK > 0.55) {
+      pose = this.cruise > 0.5 ? POSES.fist : this.rig.flyPose(clamp(flat / 62, 0, 1), this.t);
+      blend = 7;
+    }
+    else if (this.flyK > 0.12) { pose = this.rig.flyPose(clamp(flat / 62, 0, 1) * 0.7, this.t); blend = 6; }
     else if (this.grounded) {
       // on foot: procedural walk/run cycle or combat stance
       const gSpd = Math.hypot(this.vel.x, this.vel.z);
@@ -1224,6 +1233,17 @@ export class Engine {
     }
 
     this.rig.addFlutter(this.t, this.flyK * 0.85 + 0.15);
+    // ---- facial expression follows the situation ----
+    const faceMode =
+      this.hurtT > 0 ? "pain" :
+      this.dashT > 0 || this.cycloneT > 0 ? "focus" :
+      (this.punchT > 0 || threatNear) ? "anger" :
+      this.flyK > 0.12 ? "fly" :
+      "neutral";
+    this.rig.setExpression(faceMode);
+    this.rig.updateFace(dt);
+    // fists clench during strikes
+    this.rig.setCurl(this.punchT > 0 || this.dashT > 0 || this.hurtT > 0 ? 1 : this.flyK > 0.3 ? 0.55 : 0.15);
     // flex the arms during strikes / holds
     this.rig.setFlex(
       this.punchT > 0 ? 1 : this.grabbed ? 0.7 : this.clapT > 0 ? 0.8 : this.cycloneT > 0 ? 0.9 : 0,
@@ -1278,6 +1298,25 @@ export class Engine {
       this.rig.group.rotation.set(0, this.yaw + this.cycloneSpin, 0);
     }
 
+    // ---- boot thruster shimmer while airborne ----
+    if (this.flyK > 0.25 && !this.grounded) {
+      this.jetT -= dt;
+      if (this.jetT <= 0) {
+        this.jetT = 0.07;
+        for (const ank of [this.rig.joints.ankL, this.rig.joints.ankR]) {
+          ank.getWorldPosition(this._v);
+          const sp = clamp(flat / 60, 0.15, 1);
+          this.fx.jet(
+            this._v.x, this._v.y - 0.05, this._v.z,
+            -this.vel.x * 0.16 - (Math.random() - 0.5) * 1.5,
+            -this.vel.y * 0.16 - 1.5 - Math.random() * 2,
+            -this.vel.z * 0.16 - (Math.random() - 0.5) * 1.5,
+            0x9ac8ff, 1.1 + sp * 0.7, 2, 0.3 + sp * 0.2, 0.16, 0.4,
+          );
+        }
+      }
+    }
+
     // ---- fist trails ----
     const trailK = this.punchT > 0 || this.cycloneT > 0 ? 1 : 0;
     this.rig.fistL.getWorldPosition(this._v);
@@ -1288,7 +1327,7 @@ export class Engine {
     // eyes + aura
     if (od) {
       this.rig.setEyeGlow(0xffb03c, 3.6);
-      this.rig.setAura(true, 0xff8a30, 0.3 + Math.sin(this.t * 9) * 0.08);
+      this.rig.setAura(true, 0xff8a30, 0.26 + Math.sin(this.t * 9) * 0.04);
     } else if (this.cycloneT > 0) {
       this.rig.setEyeGlow(0xffd23f, 2.8);
       this.rig.setAura(true, 0xffd23f, 0.18);
@@ -1445,8 +1484,8 @@ export class Engine {
       if (hitAny) {
         this.stopT = Math.max(this.stopT, 0.12);
         this.shake = Math.max(this.shake, 11);
-        this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffe0a0, 6.5, 0.24);
-        this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffd23f, 13, 0.4, false, 1.6);
+        this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffe0a0, 4, 0.2);
+        this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffd23f, 10, 0.34, false, 1.6);
         audio.play("punch", 1.4);
         navigator.vibrate?.(18);
       }
@@ -1503,10 +1542,10 @@ export class Engine {
       this.stopT = Math.max(this.stopT, finisher ? 0.13 : 0.075);
       this.shake = Math.max(this.shake, finisher ? 12 : 6);
       const col = finisher ? 0xffb03c : 0xfff0c0;
-      this.fx.flash(hitPos.x, hitPos.y, hitPos.z, col, finisher ? 6.5 : 3.6, finisher ? 0.26 : 0.16);
+      this.fx.flash(hitPos.x, hitPos.y, hitPos.z, col, finisher ? 5 : 3, finisher ? 0.22 : 0.14);
       this.fx.spark(hitPos.x, hitPos.y, hitPos.z, 0xffe27a, finisher ? 46 : 22, finisher ? 40 : 26,
         finisher ? 0.7 : 0.5, finisher ? 0.6 : 0.4, -8, 1);
-      this.fx.ring(hitPos.x, hitPos.y, hitPos.z, 0xffffff, finisher ? 15 : 7, finisher ? 0.4 : 0.26,
+      this.fx.ring(hitPos.x, hitPos.y, hitPos.z, 0xffffff, finisher ? 11 : 6, finisher ? 0.34 : 0.22,
         false, finisher ? 2 : 1.2);
       if (finisher) {
         this.fx.ring(hitPos.x, hitPos.y, hitPos.z, 0xffa03c, 24, 0.55, false, 1.4);
@@ -1549,9 +1588,9 @@ export class Engine {
       if (this.city.demolished > before) this.onDemolish();
     }
 
-    this.fx.flash(hitPos.x, hitPos.y, hitPos.z, 0xbfe0ff, 6, 0.24);
-    this.fx.ring(hitPos.x, hitPos.y, hitPos.z, 0xffffff, 18, 0.42, false, 1.8);
-    this.fx.ring(hitPos.x, hitPos.y, hitPos.z, 0x8fc4ff, 26, 0.5, false, 1.3);
+    this.fx.flash(hitPos.x, hitPos.y, hitPos.z, 0xbfe0ff, 4.5, 0.2);
+    this.fx.ring(hitPos.x, hitPos.y, hitPos.z, 0xffffff, 12, 0.34, false, 1.8);
+    this.fx.ring(hitPos.x, hitPos.y, hitPos.z, 0x8fc4ff, 18, 0.42, false, 1.3);
     this.fx.spark(hitPos.x, hitPos.y, hitPos.z, 0xd8ecff, 34, 34, 0.6, 0.5, -8, 1);
     this.fx.jet(hitPos.x, hitPos.y, hitPos.z, -this.dashDir.x, -this.dashDir.y, -this.dashDir.z,
       0xbfe0ff, 14, 26, 0.8, 0.4, 0.3);
@@ -1661,9 +1700,9 @@ export class Engine {
       const oz = (Math.random() - 0.5) * 7;
       this.fx.bolt(target.x + ox, target.y + 110 - i * 7, target.z + oz, target.x, target.y + 1.5, target.z, 0xbfe6ff, 0.22 + i * 0.07);
     }
-    this.fx.flash(target.x, target.y + 2, target.z, 0xdff0ff, 11, 0.3);
+    this.fx.flash(target.x, target.y + 2, target.z, 0xdff0ff, 8, 0.26);
     this.fx.light(target.x, target.y + 4, target.z, 0x9fd0ff, 1600, 0.4);
-    this.fx.shock(target.x, target.y + 0.5, target.z, 0xbfe6ff, 26, 0.55);
+    this.fx.shock(target.x, target.y + 0.5, target.z, 0xbfe6ff, 18, 0.5);
     this.fx.spark(target.x, target.y + 1, target.z, 0xbfe6ff, 34, 28, 0.5, 0.55, -10, 1);
     audio.play("zap", 1.7);
     audio.play("boom", 0.6);
@@ -1773,7 +1812,7 @@ export class Engine {
       hitSet.add(hit);
       const to = hit.obj.position.clone();
       this.fx.bolt(from.x, from.y, from.z, to.x, to.y + 1, to.z, 0x9fe8ff, 0.16 + hops * 0.04);
-      this.fx.flash(to.x, to.y + 1, to.z, 0xbfefff, 6, 0.2);
+      this.fx.flash(to.x, to.y + 1, to.z, 0xbfefff, 4, 0.18);
       this.damageEnemy(hit, (od ? 130 : 88) * (1 - hops * 0.12), true);
       hit.v.y += 8;
       from = to.clone();
@@ -1842,7 +1881,7 @@ export class Engine {
     }
     if (this.bubbleT <= 0) {
       this.bubbleMesh.visible = false;
-      this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0x7ae0ff, 12, 0.4, false, 1.8);
+      this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0x7ae0ff, 9, 0.34, false, 1.8);
     }
   }
 
@@ -1937,7 +1976,7 @@ export class Engine {
     this.iT = Math.max(this.iT, this.cycloneT + 0.15);
     audio.play("cyclone");
     this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffd23f, 16, 0.4, false, 1.4);
-    this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffe9b0, 4, 0.18);
+    this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffe9b0, 3, 0.14);
     this.setMsg("CYCLONE", 0.9, "warn");
     navigator.vibrate?.(30);
   }
@@ -1988,9 +2027,9 @@ export class Engine {
       // finisher shockwave
       const od = this.odT > 0;
       this.cycloneT = 0;
-      this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffffff, 16, 0.45, false, 2);
-      this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffd23f, 26, 0.55, true, 1.6);
-      this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffe9b0, 7, 0.24);
+      this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffffff, 11, 0.36, false, 2);
+      this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffd23f, 18, 0.42, true, 1.6);
+      this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffe9b0, 4.5, 0.2);
       this.fx.spark(this.pos.x, this.pos.y, this.pos.z, 0xffe27a, 40, 36, 0.7, 0.6, -6, 1);
       this.shake = Math.max(this.shake, 9);
       this.fovKick = Math.max(this.fovKick, 6);
@@ -2127,7 +2166,7 @@ export class Engine {
     this.fx.ring(p.x, p.y, p.z, 0xffffff, R * 1.5, 0.5, false, 2.2);
     this.fx.ring(p.x, p.y, p.z, 0xbfe0ff, R, 0.42, false, 1.6);
     this.fx.ring(p.x, p.y, p.z, 0xffd23f, R * 0.6, 0.32, false, 1.2);
-    this.fx.flash(p.x, p.y, p.z, 0xe8f4ff, R * 0.34, 0.24);
+    this.fx.flash(p.x, p.y, p.z, 0xe8f4ff, R * 0.26, 0.22);
     this.fx.spark(p.x, p.y, p.z, 0xdcefff, 46, 42, 0.6, 0.6, -4, 1);
     this.shake = Math.max(this.shake, 11);
     this.slowT = Math.max(this.slowT, 0.12);
@@ -2191,8 +2230,8 @@ export class Engine {
     this.dashId = this.enemies.markDash();
     this.dashDir.copy(this._aim).normalize();
     this.iT = Math.max(this.iT, 0.42);
-    this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xd8ecff, 22, 0.45, false, 1.6);
-    this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xbfe0ff, 5, 0.2);
+    this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xd8ecff, 15, 0.36, false, 1.6);
+    this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xbfe0ff, 3.5, 0.16);
     this.shake = Math.max(this.shake, 4);
     audio.play("dash");
     navigator.vibrate?.(18);
@@ -2260,8 +2299,8 @@ export class Engine {
         p.y = this.city.surfaceY(p.x, p.z) + 0.5;
         const R = 30;
         this.city.blast(p, R, (this.odT > 0 ? 260 : 170) * this.powerMult(), this.fx);
-        this.fx.shock(p.x, p.y, p.z, 0xffd23f, R * 1.5, 0.8);
-        this.fx.flash(p.x, p.y + 1, p.z, 0xffe0a0, 12, 0.4);
+        this.fx.shock(p.x, p.y, p.z, 0xffd23f, R * 1.1, 0.7);
+        this.fx.flash(p.x, p.y + 1, p.z, 0xffe0a0, 6.5, 0.28);
         this.fx.chunk(p.x, p.y, p.z, 0xb9b2a6, 14, 20, 1.2, 1.5);
         this.fx.light(p.x, p.y + 6, p.z, 0xffb054, 1300, 0.5);
         for (const e of this.enemies.list) {
@@ -2322,7 +2361,7 @@ export class Engine {
 
     this.fx.ring(p.x, p.y + 0.5, p.z, 0xff5a6e, R * 1.5, 0.65, true, 2.2);
     this.fx.ring(p.x, p.y + 0.5, p.z, 0xffffff, R, 0.5, true, 1.5);
-    this.fx.flash(p.x, p.y + 2, p.z, 0xff9a6a, R * 0.5, 0.3);
+    this.fx.flash(p.x, p.y + 2, p.z, 0xff9a6a, R * 0.38, 0.26);
     this.fx.spark(p.x, p.y + 1, p.z, 0xffe27a, 54, 44, 0.8, 0.8, -24, 0.6);
     this.fx.smoke(p.x, p.y + 1, p.z, 22, 18, 5, 0xa1959a, 3.2);
     this.city.spawnDebris(p.x, p.y + 1, p.z, 16, 28, 5);
@@ -2361,7 +2400,7 @@ export class Engine {
     this.fx.ring(p.x, p.y + 0.5, p.z, 0xffd23f, R * 1.7, 0.72, true, 2.4);
     this.fx.ring(p.x, p.y + 0.5, p.z, 0xffffff, R, 0.5, true, 1.6);
     this.fx.ring(p.x, p.y + 2, p.z, 0xff9a4a, R * 1.2, 0.85, false, 1.6);
-    this.fx.flash(p.x, p.y + 2, p.z, 0xffd08a, R * 0.5, 0.32);
+    this.fx.flash(p.x, p.y + 2, p.z, 0xffd08a, R * 0.38, 0.28);
     this.fx.spark(p.x, p.y + 1, p.z, 0xffe27a, 60, 46, 0.85, 0.85, -26, 0.55);
     this.fx.smoke(p.x, p.y + 1, p.z, 26, 20, 5, 0xa1959a, 3.4);
     this.city.spawnDebris(p.x, p.y + 1, p.z, 20, 30, 6);
@@ -2399,9 +2438,9 @@ export class Engine {
   private triggerOverdrive(): void {
     this.odT = 8;
     audio.play("over");
-    this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffd23f, 34, 0.8, false, 2.4);
-    this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xff7a3c, 22, 0.6, false, 1.6);
-    this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffc060, 9, 0.4);
+    this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xffd23f, 24, 0.6, false, 2.4);
+    this.fx.ring(this.pos.x, this.pos.y, this.pos.z, 0xff7a3c, 16, 0.48, false, 1.6);
+    this.fx.flash(this.pos.x, this.pos.y, this.pos.z, 0xffc060, 5, 0.3);
     this.fx.spark(this.pos.x, this.pos.y, this.pos.z, 0xffd23f, 60, 34, 0.8, 0.9, 6, 1);
     this.shake = Math.max(this.shake, 9);
     this.fovKick = Math.max(this.fovKick, 6);
@@ -2412,7 +2451,7 @@ export class Engine {
   private enemySlam(at: THREE.Vector3, radius: number, dmg: number): void {
     this.fx.ring(at.x, at.y + 0.5, at.z, 0xff4757, radius * 1.7, 0.75, true, 2.2);
     this.fx.ring(at.x, at.y + 1, at.z, 0xffffff, radius, 0.5, true, 1.4);
-    this.fx.flash(at.x, at.y + 2, at.z, 0xff7a5a, radius * 0.4, 0.3);
+    this.fx.flash(at.x, at.y + 2, at.z, 0xff7a5a, radius * 0.3, 0.26);
     this.fx.spark(at.x, at.y + 1, at.z, 0xff8a6a, 44, 40, 0.8, 0.8, -24, 0.6);
     this.fx.smoke(at.x, at.y + 1, at.z, 20, 18, 5, 0x9c9098, 3.2);
     this.city.blast(at, radius, 120, this.fx);
@@ -2547,7 +2586,7 @@ export class Engine {
         const R = 24;
         this.fx.ring(p.x, 1, p.z, 0xffa03c, R * 1.6, 0.6, true, 1.8);
         this.fx.ring(p.x, 1.4, p.z, 0xffffff, R, 0.4, true, 1.2);
-        this.fx.flash(p.x, p.y + 1, p.z, 0xffb06a, 9, 0.28);
+        this.fx.flash(p.x, p.y + 1, p.z, 0xffb06a, 5.5, 0.24);
         this.fx.spark(p.x, p.y + 1, p.z, 0xffb054, 42, 34, 0.7, 0.6, -18, 0.7);
         this.fx.smoke(p.x, p.y + 1, p.z, 18, 14, 4.5, 0x8f8490, 3);
         this.city.spawnDebris(p.x, p.y, p.z, 10, 20, 4);
@@ -3129,7 +3168,7 @@ export class Engine {
     }
 
     const portrait = this.camera.aspect < 1;
-    const back = 8.5 + clamp(speed * 0.07, 0, 7) + (this.dashT > 0 ? 3.5 : 0) + (portrait ? 3 : 0);
+    const back = 8.5 + clamp(speed * 0.06, 0, 5) + (this.dashT > 0 ? 3.5 : 0) + (portrait ? 3 : 0);
     const up = 3.1 + clamp(speed * 0.012, 0, 2.2) + (portrait ? 1.4 : 0) + (this.grounded ? -1.1 : 0);
     this._fwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
 
@@ -3160,7 +3199,7 @@ export class Engine {
     // look slightly ahead of the hero
     this._v2.copy(this.pos);
     this._v2.y += 1.4;
-    this._v2.addScaledVector(this._fwd, 4.5 + clamp(speed * 0.04, 0, 5));
+    this._v2.addScaledVector(this._fwd, 4 + clamp(speed * 0.03, 0, 3.6));
     this.camLook.lerp(this._v2, 1 - Math.exp(-9 * raw));
     this.camera.lookAt(this.camLook);
 
@@ -3178,7 +3217,7 @@ export class Engine {
 
     // speed FOV + impact kick
     this.fovKick *= Math.exp(-5 * raw);
-    const fovT = (portrait ? 71 : 60) + clamp((speed - 30) / 140, 0, 1) * 26 + (this.dashT > 0 ? 8 : 0) + this.fovKick;
+    const fovT = (portrait ? 71 : 60) + clamp((speed - 30) / 140, 0, 1) * 22 + (this.dashT > 0 ? 8 : 0) + this.fovKick;
     this.camera.fov = lerp(this.camera.fov, fovT, 1 - Math.exp(-4 * raw));
     this.camera.updateProjectionMatrix();
   }

@@ -29,8 +29,8 @@ export interface Palette {
 }
 
 export const HERO_PAL: Palette = {
-  suit: 0x2a5fe0, suitDark: 0x14307e, accent: 0xffd23f, accentDark: 0xc9991c,
-  skin: 0xf3b389, eye: 0xffffff, masked: true, emblem: "invincible",
+  suit: 0x2456d8, suitDark: 0x14307e, accent: 0xffd23f, accentDark: 0xc9991c,
+  skin: 0xf0b894, eye: 0x7ab8ff, hair: 0x241a12, masked: false, emblem: "invincible",
 };
 
 // ================= hero skins =================
@@ -44,8 +44,8 @@ export interface SkinDef {
 export const SKINS: SkinDef[] = [
   {
     id: "classic", name: "کلاسیک", desc: "لباس آبی و زرد امضا",
-    pal: { suit: 0x2a5fe0, suitDark: 0x14307e, accent: 0xffd23f, accentDark: 0xc9991c,
-      skin: 0xf3b389, eye: 0xffffff, masked: true, emblem: "invincible" },
+    pal: { suit: 0x2456d8, suitDark: 0x14307e, accent: 0xffd23f, accentDark: 0xc9991c,
+      skin: 0xf0b894, eye: 0x7ab8ff, hair: 0x241a12, masked: false, emblem: "invincible" },
   },
   {
     id: "omni", name: "اومنی‌من", desc: "سفید و طلایی با شنل",
@@ -270,6 +270,13 @@ export const POSES: Record<string, Pose> = {
     hipL: [0.3, 0, 0.14], kneeL: [0.62, 0, 0], ankL: [-0.4, 0, 0],
     hipR: [0.34, 0, -0.14], kneeR: [0.66, 0, 0], ankR: [-0.4, 0, 0],
   },
+  land: {
+    spine: [0.38, 0, 0], chest: [0.2, 0, 0], neck: [0.14, 0, 0], head: [0.2, 0, 0],
+    shL: [-0.72, 0.3, 0.42], elL: [-1.4, 0, 0.1], wrL: [-0.3, 0, 0],
+    shR: [-0.72, -0.3, -0.42], elR: [-1.4, 0, -0.1], wrR: [-0.3, 0, 0],
+    hipL: [0.62, 0, 0.18], kneeL: [1.15, 0, 0], ankL: [-0.55, 0, 0],
+    hipR: [0.62, 0, -0.18], kneeR: [1.15, 0, 0], ankR: [-0.55, 0, 0],
+  },
   hurt: {
     spine: [-0.32, 0.14, 0], chest: [-0.16, 0, 0], neck: [-0.22, 0, 0], head: [-0.34, 0, 0],
     shL: [-0.95, 0.55, 0.75], elL: [-1.25, 0, 0], wrL: [-0.4, 0, 0],
@@ -326,6 +333,14 @@ const upperWindR: Pose = {
 };
 
 export const CLIPS: Record<string, ClipDef> = {
+  // hard landing: impact crouch → power back up
+  land: {
+    dur: 0.55,
+    keys: [
+      { t: 0, pose: { hipL: [0.78, 0, 0.2], kneeL: [1.4, 0, 0], ankL: [-0.62, 0, 0], hipR: [0.78, 0, -0.2], kneeR: [1.4, 0, 0], ankR: [-0.62, 0, 0], spine: [0.46, 0, 0], chest: [0.24, 0, 0], neck: [0.16, 0, 0], head: [0.22, 0, 0], shL: [-1.05, 0.34, 0.5], elL: [-1.6, 0, 0.1], shR: [-1.05, -0.34, -0.5], elR: [-1.6, 0, -0.1] }, ease: "out" },
+      { t: 1, pose: { hipL: [0.16, 0, 0.1], kneeL: [0.3, 0, 0], ankL: [-0.18, 0, 0], hipR: [0.16, 0, -0.1], kneeR: [0.3, 0, 0], ankR: [-0.18, 0, 0], spine: [0.1, 0, 0], chest: [0.05, 0, 0], neck: [-0.04, 0, 0], head: [0, 0, 0], shL: [-0.55, 0.2, 0.34], elL: [-1.1, 0, 0.1], shR: [-0.55, -0.2, -0.34], elR: [-1.1, 0, -0.1] }, ease: "io" },
+    ],
+  },
   jabR: {
     dur: 0.34,
     keys: [
@@ -481,6 +496,21 @@ export class Rig {
   private flex = 0;
   private breath = 0;
 
+  /* ---- expressive face (open-face skins) ---- */
+  private browL: THREE.Group | null = null;
+  private browR: THREE.Group | null = null;
+  private lidL: THREE.Mesh | null = null;
+  private lidR: THREE.Mesh | null = null;
+  private mouthU: THREE.Mesh | null = null;
+  private mouthL: THREE.Mesh | null = null;
+  private faceCur = { lift: 0, furrow: 0, lid: 1, press: 0.12, open: 0 };
+  private faceTgt = { lift: 0, furrow: 0, lid: 1, press: 0.12, open: 0 };
+  private blinkT = 2.4;
+  private blinkV = 0;   // 0 open → 1 closed
+  private squashV = 0;  // landing squash
+  /** articulated finger pivots (all hands) */
+  fingers: THREE.Group[] = [];
+
   // clip player
   private clipDef: ClipDef | null = null;
   private clipT = 0;
@@ -500,8 +530,11 @@ export class Rig {
     const keep = <T extends THREE.BufferGeometry>(g: T): T => { this.geos.push(g); return g; };
 
     // suit fabric gets the woven texture so panels read under light
+    const sTex = suitTex();
     const suit = mk(pal.suit, {
-      map: suitTex(),
+      map: sTex,
+      bumpMap: sTex,
+      bumpScale: 0.35,
       roughness: 0.52, sheen: 0.5,
       sheenColor: new THREE.Color(pal.suit).multiplyScalar(1.6),
     });
@@ -638,27 +671,190 @@ export class Rig {
     neck.position.y = 0.68;
     this.joints.neck = neck;
     chest.add(neck);
-    const neckMesh = new THREE.Mesh(capsule(0.072, 0.14, 4, 10), pal.masked ? suit : skin);
+    const neckMesh = new THREE.Mesh(capsule(0.072, 0.15, 4, 10), pal.masked ? suit : skin);
     neckMesh.position.y = 0.03;
     neck.add(neckMesh);
+    // trapezius slope so the neck doesn't sprout from nowhere
+    const trapNeck = new THREE.Mesh(sphere(0.088), pal.masked ? suit : skin);
+    trapNeck.position.set(0, 0.015, -0.028);
+    trapNeck.scale.set(1.9, 0.55, 0.95);
+    neck.add(trapNeck);
 
     const head = new THREE.Group();
     head.position.y = 0.11;
     this.joints.head = head;
     neck.add(head);
 
-    const skull = new THREE.Mesh(sphere(0.163, 20, 16), pal.masked ? suit : skin);
-    skull.scale.set(0.95, 1.08, 1.02);
-    skull.position.y = 0.035;
-    head.add(skull);
+    if (!pal.masked) {
+      /* ---------- expressive open face: sculpted skull, hair, brows,
+         blinking eyes with irises, nose, lips, ears ---------- */
+      const sculpt = (geo: THREE.SphereGeometry): THREE.SphereGeometry => {
+        const p = geo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < p.count; i++) {
+          let x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+          // jaw taper toward the chin
+          if (y < -0.02) {
+            const f = Math.min(1, (-y - 0.02) / 0.13);
+            x *= 1 - 0.22 * f * f;
+            if (z > 0) z *= 1 - 0.05 * f;
+          }
+          // chin point
+          if (y < -0.1 && y > -0.15 && z > 0.08) z += 0.018;
+          // brow ridge
+          if (y > 0.04 && y < 0.085 && z > 0.07) z += 0.009;
+          // flat back skull
+          if (z < -0.1) z *= 0.985;
+          // temples
+          if (y > 0.05 && Math.abs(x) > 0.1) x *= 0.965;
+          p.setXYZ(i, x, y, z);
+        }
+        geo.computeVertexNormals();
+        return geo;
+      };
+      const skull = new THREE.Mesh(keep(sculpt(new THREE.SphereGeometry(0.163, 26, 20))), skin);
+      skull.scale.set(0.98, 1.07, 1.02);
+      skull.position.y = 0.035;
+      head.add(skull);
+      // cheek/jaw volume
+      const jaw = new THREE.Mesh(sphere(0.118, 16, 12), skin);
+      jaw.position.set(0, -0.062, 0.02);
+      jaw.scale.set(0.95, 0.82, 1.02);
+      head.add(jaw);
 
-    // jaw / chin
-    const jaw = new THREE.Mesh(sphere(0.125, 16, 12), pal.masked ? suit : skin);
-    jaw.position.set(0, -0.062, 0.022);
-    jaw.scale.set(0.94, 0.8, 1.0);
-    head.add(jaw);
+      // ---- hair: swept-back crop + fringe ----
+      const hairMat = mk(pal.hair ?? 0x241a12, { roughness: 0.62, clearcoat: 0.25 });
+      const hair = new THREE.Mesh(
+        keep(new THREE.SphereGeometry(0.172, 22, 16, 0, Math.PI * 2, 0, Math.PI * 0.55)),
+        hairMat,
+      );
+      hair.scale.set(1.0, 1.1, 1.06);
+      hair.position.y = 0.05;
+      head.add(hair);
+      for (const sx of [-1, 1]) {
+        // swept sides
+        const sweep = new THREE.Mesh(capsule(0.036, 0.15, 4, 8), hairMat);
+        sweep.position.set(sx * 0.132, 0.05, -0.045);
+        sweep.rotation.set(0.25, 0, sx * 0.5);
+        head.add(sweep);
+        // sideburns
+        const burn = new THREE.Mesh(capsule(0.016, 0.05, 3, 6), hairMat);
+        burn.position.set(sx * 0.132, -0.03, 0.045);
+        head.add(burn);
+      }
+      // fringe flick at the front hairline
+      const fringe = new THREE.Mesh(capsule(0.026, 0.1, 3, 8), hairMat);
+      fringe.position.set(0.045, 0.128, 0.105);
+      fringe.rotation.set(1.1, 0, 0.5);
+      head.add(fringe);
 
-    if (pal.masked) {
+      // ---- ears ----
+      for (const sx of [-1, 1]) {
+        const ear = new THREE.Mesh(sphere(0.032, 10, 8), skin);
+        ear.position.set(sx * 0.158, 0.015, -0.012);
+        ear.scale.set(0.55, 1.05, 0.8);
+        head.add(ear);
+        const inner = new THREE.Mesh(sphere(0.02, 8, 6), suitDark);
+        inner.position.set(sx * 0.162, 0.015, -0.008);
+        inner.scale.set(0.4, 0.8, 0.55);
+        head.add(inner);
+      }
+
+      // ---- brows (posable: raise / furrow) ----
+      const mkBrow = (sx: number): THREE.Group => {
+        const g = new THREE.Group();
+        g.position.set(sx * 0.062, 0.062, 0.132);
+        const b = new THREE.Mesh(capsule(0.014, 0.062, 3, 8), hairMat);
+        b.rotation.z = Math.PI / 2 + sx * 0.14;
+        g.add(b);
+        head.add(g);
+        return g;
+      };
+      this.browL = mkBrow(-1);
+      this.browR = mkBrow(1);
+
+      // ---- eyes: sclera + iris + pupil + blinking lids ----
+      const scleraMat = mk(0xf2f4f8, { roughness: 0.25, metalness: 0, clearcoat: 0.6 });
+      for (const sx of [-1, 1]) {
+        const eg = new THREE.Group();
+        eg.position.set(sx * 0.06, 0.02, 0.118);
+        head.add(eg);
+        const sclera = new THREE.Mesh(sphere(0.0285, 12, 10), scleraMat);
+        sclera.scale.set(1.05, 0.9, 0.62);
+        eg.add(sclera);
+        const iris = new THREE.Mesh(sphere(0.0135, 10, 8), this.eyeMat);
+        iris.position.z = 0.019;
+        iris.scale.set(1, 1, 0.55);
+        eg.add(iris);
+        const pupil = new THREE.Mesh(sphere(0.006, 8, 6), mk(0x101018, { roughness: 0.4 }));
+        pupil.position.z = 0.026;
+        pupil.scale.set(1, 1, 0.5);
+        eg.add(pupil);
+        // eyelid: half-shell rotating down to blink / squint
+        const lid = new THREE.Mesh(
+          keep(new THREE.SphereGeometry(0.03, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.52)),
+          skin,
+        );
+        lid.position.set(sx * 0.06, 0.022, 0.112);
+        lid.rotation.x = -0.5;
+        head.add(lid);
+        if (sx < 0) this.lidL = lid; else this.lidR = lid;
+        // lower lid line
+        const lower = new THREE.Mesh(sphere(0.024, 10, 8), skin);
+        lower.position.set(sx * 0.06, -0.004, 0.115);
+        lower.scale.set(1.05, 0.42, 0.6);
+        head.add(lower);
+      }
+
+      // ---- nose: bridge + tip + alae ----
+      const bridge = new THREE.Mesh(capsule(0.0135, 0.052, 3, 8), skin);
+      bridge.position.set(0, 0.006, 0.148);
+      bridge.rotation.x = 0.42;
+      head.add(bridge);
+      const tip = new THREE.Mesh(sphere(0.0175, 10, 8), skin);
+      tip.position.set(0, -0.028, 0.152);
+      tip.scale.set(1.05, 0.85, 0.9);
+      head.add(tip);
+      for (const sx of [-1, 1]) {
+        const ala = new THREE.Mesh(sphere(0.0095, 8, 6), skin);
+        ala.position.set(sx * 0.017, -0.03, 0.146);
+        head.add(ala);
+      }
+
+      // ---- mouth: posable lips ----
+      const lipMat = mk(0xb96a56, { roughness: 0.55, clearcoat: 0.15 });
+      this.mouthU = new THREE.Mesh(keep(new THREE.BoxGeometry(0.052, 0.0085, 0.012)), lipMat);
+      this.mouthU.position.set(0, -0.071, 0.132);
+      head.add(this.mouthU);
+      this.mouthL = new THREE.Mesh(keep(new THREE.BoxGeometry(0.04, 0.011, 0.011)), lipMat);
+      this.mouthL.position.set(0, -0.083, 0.128);
+      head.add(this.mouthL);
+      // philtrum hint
+      const phil = new THREE.Mesh(capsule(0.006, 0.02, 3, 6), skin);
+      phil.position.set(0, -0.055, 0.14);
+      head.add(phil);
+      if (pal.mustache) {
+        const mustMat = mk(pal.hair ?? 0x2b2119, { roughness: 0.85, clearcoat: 0 });
+        for (const sx of [-1, 1]) {
+          const m = new THREE.Mesh(capsule(0.02, 0.085, 4, 8), mustMat);
+          m.position.set(sx * 0.032, -0.069, 0.126);
+          m.rotation.set(0.06, 0, Math.PI / 2 + sx * 0.2);
+          head.add(m);
+        }
+        // block the lips under the mustache
+        this.mouthU.visible = false;
+        this.mouthL.visible = false;
+      }
+    } else {
+      /* ---------- masked cowl look (skins: omni / midnight / ...) ---------- */
+      const skull = new THREE.Mesh(sphere(0.163, 20, 16), skin);
+      skull.scale.set(0.95, 1.08, 1.02);
+      skull.position.y = 0.035;
+      head.add(skull);
+      const jaw = new THREE.Mesh(sphere(0.125, 16, 12), skin);
+      jaw.position.set(0, -0.062, 0.022);
+      jaw.scale.set(0.94, 0.8, 1.0);
+      head.add(jaw);
+
       // ---- Invincible cowl: full blue hood ----
       const cowl = new THREE.Mesh(
         keep(new THREE.SphereGeometry(0.176, 24, 18, 0, Math.PI * 2, 0, Math.PI * 0.58)),
@@ -715,25 +911,25 @@ export class Rig {
         visor.position.set(0, 0.028, 0.012);
         visor.scale.set(1.06, 1.06, 0.92);
         head.add(visor);
-      }
-
-      // ---- signature goggle visor ----
-      const band = new THREE.Mesh(keep(new THREE.TorusGeometry(0.152, 0.038, 10, 26, Math.PI * 1.16)), accent);
-      band.rotation.set(Math.PI / 2, 0, Math.PI * 1.42);
-      band.position.set(0, 0.028, 0.012);
-      band.scale.set(1.06, 1.06, 0.92);
-      head.add(band);
-      for (const sx of [-1, 1]) {
-        const lens = new THREE.Mesh(sphere(0.055, 14, 12), this.eyeMat);
-        lens.position.set(sx * 0.073, 0.03, 0.132);
-        lens.scale.set(1.2, 0.78, 0.42);
-        lens.rotation.z = sx * 0.16;
-        head.add(lens);
-        const rim = new THREE.Mesh(keep(new THREE.TorusGeometry(0.062, 0.012, 8, 16)), accentDark);
-        rim.position.set(sx * 0.073, 0.03, 0.138);
-        rim.scale.set(1.16, 0.8, 1);
-        rim.rotation.z = sx * 0.16;
-        head.add(rim);
+      } else {
+        // ---- signature goggle visor ----
+        const band = new THREE.Mesh(keep(new THREE.TorusGeometry(0.152, 0.038, 10, 26, Math.PI * 1.16)), accent);
+        band.rotation.set(Math.PI / 2, 0, Math.PI * 1.42);
+        band.position.set(0, 0.028, 0.012);
+        band.scale.set(1.06, 1.06, 0.92);
+        head.add(band);
+        for (const sx of [-1, 1]) {
+          const lens = new THREE.Mesh(sphere(0.055, 14, 12), this.eyeMat);
+          lens.position.set(sx * 0.073, 0.03, 0.132);
+          lens.scale.set(1.2, 0.78, 0.42);
+          lens.rotation.z = sx * 0.16;
+          head.add(lens);
+          const rim = new THREE.Mesh(keep(new THREE.TorusGeometry(0.062, 0.012, 8, 16)), accentDark);
+          rim.position.set(sx * 0.073, 0.03, 0.138);
+          rim.scale.set(1.16, 0.8, 1);
+          rim.rotation.z = sx * 0.16;
+          head.add(rim);
+        }
       }
       // nose ridge + mouth notch in the cowl
       const nose = new THREE.Mesh(keep(new THREE.ConeGeometry(0.028, 0.06, 8)), suitDark);
@@ -749,47 +945,6 @@ export class Rig {
         ear.position.set(sx * 0.157, 0.015, -0.012);
         ear.rotation.z = Math.PI / 2;
         head.add(ear);
-      }
-    } else {
-      // ---- villain face: swept hair, brows, mustache ----
-      const hairMat = mk(pal.hair ?? 0xffffff, { roughness: 0.68, clearcoat: 0.2 });
-      const hair = new THREE.Mesh(
-        keep(new THREE.SphereGeometry(0.178, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.56)),
-        hairMat,
-      );
-      hair.scale.set(1.0, 1.1, 1.06);
-      hair.position.y = 0.048;
-      head.add(hair);
-      for (const sx of [-1, 1]) {
-        const sweep = new THREE.Mesh(capsule(0.035, 0.16, 4, 8), hairMat);
-        sweep.position.set(sx * 0.14, 0.045, -0.03);
-        sweep.rotation.set(0.3, 0, sx * 0.42);
-        head.add(sweep);
-        const brow = new THREE.Mesh(capsule(0.017, 0.075, 3, 6), hairMat);
-        brow.position.set(sx * 0.068, 0.062, 0.128);
-        brow.rotation.set(0, 0, sx * 0.3 + Math.PI / 2);
-        head.add(brow);
-        const eye = new THREE.Mesh(sphere(0.032, 12, 10), this.eyeMat);
-        eye.position.set(sx * 0.068, 0.022, 0.133);
-        eye.scale.set(1.15, 0.85, 0.55);
-        head.add(eye);
-      }
-      // villain nose
-      const nose = new THREE.Mesh(keep(new THREE.ConeGeometry(0.026, 0.07, 6)), skin);
-      nose.position.set(0, -0.008, 0.152);
-      nose.rotation.x = Math.PI / 2 + 0.5;
-      head.add(nose);
-      const mouth = new THREE.Mesh(keep(new THREE.BoxGeometry(0.062, 0.011, 0.02)), mk(0x7d4436, { roughness: 0.85, clearcoat: 0 }));
-      mouth.position.set(0, -0.088, 0.138);
-      head.add(mouth);
-      if (pal.mustache) {
-        const mustMat = mk(0x2b2119, { roughness: 0.85, clearcoat: 0 });
-        for (const sx of [-1, 1]) {
-          const m = new THREE.Mesh(capsule(0.024, 0.1, 4, 8), mustMat);
-          m.position.set(sx * 0.038, -0.072, 0.13);
-          m.rotation.set(0.1, 0, Math.PI / 2 + sx * 0.22);
-          head.add(m);
-        }
       }
     }
 
@@ -886,18 +1041,44 @@ export class Rig {
         kn.scale.set(0.9, 0.9, 0.75);
         wr.add(kn);
       }
-      // curled fingers
+      // articulated fingers: 2 segments each on their own pivots
       for (let k = 0; k < 4; k++) {
-        const f = new THREE.Mesh(capsule(0.019, 0.066, 3, 6), accent);
-        f.position.set((k - 1.5) * 0.031, -0.083, 0.022);
-        f.rotation.x = -1.15;
-        wr.add(f);
+        const fx = (k - 1.5) * 0.031;
+        const len = 0.062 - Math.abs(k - 1.2) * 0.007; // middle fingers longer
+        const root = new THREE.Group();
+        root.position.set(fx, -0.075, 0.03);
+        root.rotation.x = -0.45;
+        wr.add(root);
+        const seg1 = new THREE.Mesh(capsule(0.017, len, 3, 6), accent);
+        seg1.position.y = -len / 2;
+        root.add(seg1);
+        const mid = new THREE.Group();
+        mid.position.y = -len;
+        mid.rotation.x = -0.55;
+        root.add(mid);
+        const seg2 = new THREE.Mesh(capsule(0.0145, len * 0.8, 3, 6), accent);
+        seg2.position.y = -(len * 0.8) / 2;
+        mid.add(seg2);
+        this.fingers.push(root);
       }
-      // thumb
-      const thumb = new THREE.Mesh(capsule(0.022, 0.07, 3, 6), accent);
-      thumb.position.set(sx * 0.055, -0.045, 0.038);
-      thumb.rotation.set(-0.7, 0, sx * 0.85);
-      wr.add(thumb);
+      // opposable thumb: 2 segments
+      {
+        const root = new THREE.Group();
+        root.position.set(sx * 0.058, -0.042, 0.03);
+        root.rotation.set(-0.55, 0, sx * 0.95);
+        wr.add(root);
+        const seg1 = new THREE.Mesh(capsule(0.019, 0.05, 3, 6), accent);
+        seg1.position.y = -0.025;
+        root.add(seg1);
+        const mid = new THREE.Group();
+        mid.position.y = -0.05;
+        mid.rotation.x = -0.3;
+        root.add(mid);
+        const seg2 = new THREE.Mesh(capsule(0.016, 0.04, 3, 6), accent);
+        seg2.position.y = -0.02;
+        mid.add(seg2);
+        this.fingers.push(root);
+      }
 
       const anchor = sx < 0 ? this.fistL : this.fistR;
       anchor.position.set(0, -0.09, 0.07);
@@ -1057,29 +1238,58 @@ export class Rig {
     const c = Math.cos(phase);
     const run = k;
     const amp = 0.62 * run;
-    // legs: hips swing opposite; knee bends on the swing-through leg
+    // legs: hips swing opposite; knee peaks mid-swing (slight lag), never locks
     const hipL = -s * amp;
     const hipR = s * amp;
-    const kneeL = Math.max(0, -c * s) * 1.15 * run + 0.08;
-    const kneeR = Math.max(0, c * s) * 1.15 * run + 0.08;
+    const swingL = Math.max(0, -c * s);
+    const swingR = Math.max(0, c * s);
+    const kneeL = (0.15 + swingL * 1.2) * (0.35 + 0.65 * run) + 0.08;
+    const kneeR = (0.15 + swingR * 1.2) * (0.35 + 0.65 * run) + 0.08;
+    // elbows trail the arm swing by ~90° of phase (kills the robot look)
+    const elLagL = Math.sin(phase - 0.55);
+    const elLagR = Math.sin(phase + Math.PI - 0.55);
     return {
       spine: [0.14 + run * 0.22, s * 0.06 * run, 0],
       chest: [0.06 + run * 0.16, -s * 0.07 * run, 0],
       neck: [-0.1 - run * 0.14, 0, 0],
-      head: [0.04, 0, 0],
-      // arms counter-swing, fists half-cocked
-      shL: [-0.42 - s * 0.52 * run, 0, 0.3],
-      elL: [-0.78 - Math.max(0, s) * 0.5 * run, 0, 0.08],
-      wrL: [-0.25, 0, 0],
-      shR: [-0.42 + s * 0.52 * run, 0, -0.3],
-      elR: [-0.78 - Math.max(0, -s) * 0.5 * run, 0, -0.08],
-      wrR: [-0.25, 0, 0],
-      hipL: [hipL, 0, 0.05],
+      head: [0.04 - run * 0.02, s * 0.025 * run, 0],
+      // arms counter-swing; pelvis lists against the stride
+      shL: [-0.42 - s * 0.52 * run, 0, 0.3 - run * 0.06],
+      elL: [-0.78 - Math.max(0, elLagL) * 0.62 * run - 0.1 * run, 0, 0.08],
+      wrL: [-0.25 - elLagL * 0.12 * run, 0, 0],
+      shR: [-0.42 + s * 0.52 * run, 0, -0.3 + run * 0.06],
+      elR: [-0.78 - Math.max(0, elLagR) * 0.62 * run - 0.1 * run, 0, -0.08],
+      wrR: [-0.25 - elLagR * 0.12 * run, 0, 0],
+      hipL: [hipL, 0, 0.05 - s * 0.04 * run],
       kneeL: [kneeL, 0, 0],
-      ankL: [-hipL * 0.5 - 0.04, 0, 0],
-      hipR: [hipR, 0, -0.05],
+      ankL: [-hipL * 0.5 - 0.04 + swingL * 0.18 * run, 0, 0],
+      hipR: [hipR, 0, -0.05 - s * 0.04 * run],
       kneeR: [kneeR, 0, 0],
-      ankR: [-hipR * 0.5 - 0.04, 0, 0],
+      ankR: [-hipR * 0.5 - 0.04 + swingR * 0.18 * run, 0, 0],
+    };
+  }
+
+  /** dynamic flight pose: arms sweep back with speed, legs trail + micro oscillation */
+  flyPose(spd01: number, phase: number): Pose {
+    const sweep = 2.88 + spd01 * 0.22;
+    const wob = Math.sin(phase * 1.7) * 0.03 * spd01;
+    return {
+      spine: [0.05 + spd01 * 0.04, wob * 0.6, 0],
+      chest: [-0.02, -wob * 0.4, 0],
+      neck: [-0.16 - spd01 * 0.06, 0, 0],
+      head: [-0.2, 0, 0],
+      shL: [-sweep, 0.14, 0.14 + wob],
+      elL: [-0.07 - spd01 * 0.05, 0, 0],
+      wrL: [-0.1, 0, 0],
+      shR: [-sweep, -0.14, -0.14 - wob],
+      elR: [-0.07 - spd01 * 0.05, 0, 0],
+      wrR: [-0.1, 0, 0],
+      hipL: [0.13 + spd01 * 0.1 + wob * 0.5, 0, 0.05],
+      kneeL: [0.1 + spd01 * 0.16, 0, 0],
+      ankL: [-0.14 - spd01 * 0.12, 0, 0.06],
+      hipR: [0.09 + spd01 * 0.1 - wob * 0.5, 0, -0.05],
+      kneeR: [0.14 + spd01 * 0.16, 0, 0],
+      ankR: [-0.14 - spd01 * 0.12, 0, -0.06],
     };
   }
 
@@ -1198,6 +1408,82 @@ export class Rig {
     const yaw = Math.atan2(local.x, Math.max(0.2, local.z));
     const clamped = Math.max(-0.6, Math.min(0.6, yaw));
     head.rotation.y += (clamped - head.rotation.y) * k;
+  }
+
+  /* ---------------- facial expressions ---------------- */
+
+  /** expression presets — engine picks by situation */
+  setExpression(mode: "neutral" | "focus" | "anger" | "pain" | "fly" | "surprise"): void {
+    const T = this.faceTgt;
+    switch (mode) {
+      case "focus":   T.lift = 0;     T.furrow = 0.3;  T.lid = 0.74; T.press = 0.55; T.open = 0;    break;
+      case "anger":  T.lift = -0.01; T.furrow = 0.55; T.lid = 0.88; T.press = 0.75; T.open = 0.06; break;
+      case "pain":   T.lift = 0.02;  T.furrow = -0.2; T.lid = 0.4;  T.press = 0.2;  T.open = 0.55; break;
+      case "fly":    T.lift = 0;     T.furrow = 0.18; T.lid = 0.62; T.press = 0.65; T.open = 0.04; break;
+      case "surprise": T.lift = 0.03; T.furrow = -0.1; T.lid = 1.25; T.press = 0.05; T.open = 0.3; break;
+      default:       T.lift = 0;     T.furrow = 0;    T.lid = 1;    T.press = 0.12; T.open = 0;
+    }
+  }
+
+  /** drive brows / lids / mouth toward the target + autonomous blink */
+  updateFace(dt: number): void {
+    const C = this.faceCur, T = this.faceTgt;
+    const k = Math.min(1, dt * 9);
+    C.lift += (T.lift - C.lift) * k;
+    C.furrow += (T.furrow - C.furrow) * k;
+    C.lid += (T.lid - C.lid) * k;
+    C.press += (T.press - C.press) * k;
+    C.open += (T.open - C.open) * k;
+
+    // blink clock (skips while heavily squinting)
+    this.blinkT -= dt;
+    if (this.blinkT <= 0) this.blinkT = 2.2 + Math.random() * 3.4;
+    const wantBlink = this.blinkT < 0.13 ? 1 : 0;
+    this.blinkV += (wantBlink - this.blinkV) * Math.min(1, dt * 18);
+
+    // brows: raise / furrow (inner ends down)
+    for (const [b, sx] of [[this.browL, -1], [this.browR, 1]] as [THREE.Group, number][]) {
+      if (!b) continue;
+      b.position.y = 0.062 + C.lift;
+      b.rotation.z = -sx * C.furrow * 0.5;
+    }
+    // lids: blink override squints
+    const lidClose = Math.max(1 - C.lid, this.blinkV);
+    for (const l of [this.lidL, this.lidR]) {
+      if (!l) continue;
+      l.rotation.x = -0.5 + lidClose * 1.45;
+      l.position.y = 0.022 + lidClose * 0.004;
+    }
+    // mouth: press lips together / open gap
+    if (this.mouthU && this.mouthL && this.mouthU.visible) {
+      this.mouthU.scale.y = Math.max(0.25, 1 - C.press * 0.55);
+      this.mouthL.scale.y = Math.max(0.3, 1 - C.press * 0.35);
+      this.mouthL.position.y = -0.083 - C.open * 0.028;
+      this.mouthL.rotation.x = C.open * 0.5;
+    }
+
+    // landing squash decay
+    if (this.squashV > 0.001) {
+      this.squashV *= Math.exp(-6 * dt);
+      const q = this.squashV;
+      this.body.scale.set(1 + q * 0.45, 1 - q * 0.5, 1 + q * 0.3);
+    } else if (this.body.scale.x !== 1) {
+      this.body.scale.set(1, 1, 1);
+    }
+  }
+
+  /** impact squash on hard landings (0..~0.45) */
+  squash(v: number): void {
+    this.squashV = Math.max(this.squashV, Math.min(0.5, v));
+  }
+
+  /** curl all finger pivots (0 relaxed → 1 fist) */
+  setCurl(v: number): void {
+    for (const f of this.fingers) {
+      f.rotation.x = -0.45 - v * 0.75;
+      const mid = f.children.find((c) => c instanceof THREE.Group) as THREE.Group | undefined;
+      if (mid) mid.rotation.x = -0.55 - v * 0.5;
+    }
   }
 
   /** 0..1 muscle flex for punches */

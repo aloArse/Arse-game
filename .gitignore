@@ -3,3 +3,4 @@ dist/
 shots/
 *.log
 .signkey/
+vk_swiftshader_icd.json

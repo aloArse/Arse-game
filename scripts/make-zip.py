@@ -18,7 +18,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(__file__), ".."))
 OUT = os.path.join(ROOT, "docs", "arse-game.zip")
 
 SKIP_DIRS = {".git", "node_modules", "dist", ".signkey", "shots", "__pycache__"}
-SKIP_FILES = {"arse-game.zip"}
+SKIP_FILES = {"arse-game.zip", "vk_swiftshader_icd.json"}
 SKIP_EXT = {".log"}
 
 

@@ -7,7 +7,7 @@ const EXE = "/tmp/chromium";
 const errors = [];
 const launch = await chromium.launch({
   executablePath: EXE, headless: true,
-  env: { ...process.env, LD_LIBRARY_PATH: "/tmp/al2023/lib" },
+  env: { ...process.env, LD_LIBRARY_PATH: "/tmp/al2023/lib:/tmp/swiftshader" },
   args: ["--no-sandbox", "--disable-dev-shm-usage", "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--use-gl=angle"],
 });
 const page = await launch.newPage({ viewport: { width: 392, height: 860 }, hasTouch: true, isMobile: true });
