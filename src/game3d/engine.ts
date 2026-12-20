@@ -2,7 +2,8 @@
 import * as THREE from "three";
 import { FX, Trail } from "./fx";
 import { City, CITY_HALF, ZONE_R } from "./city";
-import { Rig, POSES, skinById } from "./character";
+import { skinById } from "./character";
+import { Hero } from "./heroModel";
 import { Enemies, BOSS_TYPES, type EKind, type Enemy } from "./enemies";
 import { audio } from "../game/audio";
 import { installKeyboard, moveAxis, vertAxis, strafeAxis, holdStrike, holdBlast, holdBlock, holdVision, take, clearAll } from "../game/input";
@@ -136,7 +137,7 @@ export class Engine {
   trail: Trail;
   private fistTrailL: Trail;
   private fistTrailR: Trail;
-  rig: Rig;
+  rig: Hero;
 
   // --- state ---
   mode: "menu" | "playing" | "over" = "menu";
@@ -290,7 +291,7 @@ export class Engine {
     this.fistTrailR = new Trail(this.scene, 11, 0xffe9b0, 0.34);
 
     this.activeSkin = settings.get().skin;
-    this.rig = new Rig(skinById(this.activeSkin).pal, 1);
+    this.rig = new Hero(skinById(this.activeSkin).pal);
     this.scene.add(this.rig.group);
 
     this.buildShield();
@@ -500,7 +501,7 @@ export class Engine {
     this.cd = { strike: 0, blast: 0, dash: 0, slam: 0, cyclone: 0, bolt: 0, meteor: 0, chain: 0, bubble: 0, missile: 0 };
     this.heroDead = false; this.deadT = 0;
     this.rig.group.visible = true;
-    this.rig.setPoseImmediate(POSES.hover);
+    this.rig.setPoseImmediate("hover");
     this.rig.setEyeGlow(0xffffff, 1.2);
     this.trail.reset(this.pos);
     this.fistTrailL.reset(this.pos);
@@ -720,7 +721,7 @@ export class Engine {
     this.rig.group.rotation.set(0, this.yaw, 0);
     this.rig.body.rotation.x = lerp(this.rig.body.rotation.x, 0.75, 1 - Math.exp(-3 * dt));
     this.rig.body.rotation.z = Math.sin(this.t * 0.6) * 0.12;
-    this.rig.blendPose(POSES.fist, Math.min(1, dt * 4));
+    this.rig.blendPose("fist", Math.min(1, dt * 4));
     this.rig.addFlutter(this.t, 0.7);
     this.rig.setAura(false, 0, 0);
     this.trail.update(this.pos, this.camera, 0.5);
@@ -862,7 +863,7 @@ export class Engine {
     }
     this.rig.group.position.copy(this.pos);
     this.rig.body.rotation.x += raw * 3;
-    this.rig.blendPose(POSES.hurt, Math.min(1, raw * 5));
+    this.rig.blendPose("hurt", Math.min(1, raw * 5));
     this.fistTrailL.update(this.pos, this.camera, 0);
     this.fistTrailR.update(this.pos, this.camera, 0);
     this.updateCamera(raw, true);
@@ -1197,43 +1198,9 @@ export class Engine {
     const targetFly = this.grounded ? 0 : this.dashT > 0 ? 1 : clamp((speed - 14) / 46, 0, 1);
     this.flyK = lerp(this.flyK, targetFly, 1 - Math.exp(-6 * dt));
 
-    // ---- base locomotion pose ----
-    let pose = POSES.hover;
-    let blend = 8;
+    // ---- drive the whole animation stack (mocap + flight + clips + face) ----
     const threatNear = this.enemies.list.some((e) => !e.dead && !e.grabbed && e.obj.position.distanceToSquared(this.pos) < 70 * 70);
-    if (this.slamPhase === "pdRise" || this.slamPhase === "pdDive") { pose = this.slamPhase === "pdRise" ? POSES.slamUp : POSES.slamDown; blend = 15; }
-    else if (this.slamPhase === "rise") { pose = POSES.slamUp; blend = 15; }
-    else if (this.slamPhase === "dive") { pose = POSES.slamDown; blend = 15; }
-    else if (this.cycloneT > 0) { pose = POSES.spin; blend = 14; }
-    else if (this.dashT > 0) { pose = POSES.dash; blend = 18; }
-    else if (this.clapT > 0) { pose = POSES.hover; blend = 10; }
-    else if (this.throwT > 0) { pose = POSES.hover; blend = 10; }
-    else if (this.punchT > 0) { pose = POSES.idleFight; blend = 12; }
-    else if (this.grabbed) { pose = POSES.grab; blend = 14; }
-    else if (this.blastT > 0) { pose = POSES.blast; blend = 14; }
-    else if (this.hurtT > 0) { pose = POSES.hurt; blend = 12; }
-    else if (this.flyK > 0.55) {
-      pose = this.cruise > 0.5 ? POSES.fist : this.rig.flyPose(clamp(flat / 62, 0, 1), this.t);
-      blend = 7;
-    }
-    else if (this.flyK > 0.12) { pose = this.rig.flyPose(clamp(flat / 62, 0, 1) * 0.7, this.t); blend = 6; }
-    else if (this.grounded) {
-      // on foot: procedural walk/run cycle or combat stance
-      const gSpd = Math.hypot(this.vel.x, this.vel.z);
-      pose = gSpd > 1.2 ? this.rig.walkPose(this.walkT, clamp(gSpd / 23, 0.25, 1)) : POSES.stand;
-      blend = 11;
-    }
-    else { pose = (moveMag > 0.05 || Math.abs(vert) > 0.05 || threatNear) ? POSES.idleFight : POSES.idle; blend = 5; }
-
-    this.rig.blendPose(pose, Math.min(1, dt * blend));
-
-    // brace pose layered on top while blocking
-    if (this.blockT > 0.03) {
-      this.rig.blendPose(POSES.block, Math.min(1, dt * 12) * this.blockT);
-    }
-
-    this.rig.addFlutter(this.t, this.flyK * 0.85 + 0.15);
-    // ---- facial expression follows the situation ----
+    const gSpd = Math.hypot(this.vel.x, this.vel.z);
     const faceMode =
       this.hurtT > 0 ? "pain" :
       this.dashT > 0 || this.cycloneT > 0 ? "focus" :
@@ -1241,22 +1208,31 @@ export class Engine {
       this.flyK > 0.12 ? "fly" :
       "neutral";
     this.rig.setExpression(faceMode);
-    this.rig.updateFace(dt);
     // fists clench during strikes
     this.rig.setCurl(this.punchT > 0 || this.dashT > 0 || this.hurtT > 0 ? 1 : this.flyK > 0.3 ? 0.55 : 0.15);
-    // flex the arms during strikes / holds
-    this.rig.setFlex(
-      this.punchT > 0 ? 1 : this.grabbed ? 0.7 : this.clapT > 0 ? 0.8 : this.cycloneT > 0 ? 0.9 : 0,
-    );
     // track the nearest threat with the head
     const look = this.enemies.list.find((e) => !e.dead && !e.grabbed);
     this.rig.lookAt(
       this.punchT > 0 || this.dashT > 0 || this.cycloneT > 0 ? null : look ? look.obj.position : null,
       Math.min(1, dt * 4),
     );
-
-    // keyframed action clips (punches, throws, claps...) ride on top
-    this.rig.updateClip(dt);
+    this.rig.addFlutter(this.t, this.flyK * 0.85 + 0.15);
+    this.rig.animate(dt, {
+      grounded: this.grounded,
+      gSpd,
+      flat,
+      flyK: this.flyK,
+      moveMag,
+      blocking: this.blockT,
+      hurt: this.hurtT,
+      slam: this.slamPhase,
+      cyclone: this.cycloneT > 0,
+      dash: this.dashT > 0,
+      punch: this.punchT > 0,
+      cruise: this.cruise > 0.5,
+      grabbed: this.grabbed !== null,
+      threat: !!look && threatNear,
+    });
 
     // body pitch: upright hovering → horizontal at speed, plus climb/dive angle
     const climb = this.grounded ? 0 : clamp(this.vel.y / 55, -1, 1);
@@ -2941,7 +2917,7 @@ export class Engine {
     const old = this.rig;
     const pos = old.group.position.clone();
     const quat = old.group.quaternion.clone();
-    this.rig = new Rig(skin.pal, 1);
+    this.rig = new Hero(skin.pal);
     this.rig.group.position.copy(pos);
     this.rig.group.quaternion.copy(quat);
     this.scene.add(this.rig.group);

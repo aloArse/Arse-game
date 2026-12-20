@@ -1,6 +1,7 @@
-// Character overhaul gates: expressive face, articulated fingers, suit
-// materials, dynamic flight pose, landing clip/squash, expressions, and
-// 7 multi-angle gameplay screenshots (front/side/back/fly/hover/combat/fx).
+// Character integration suite for the skinned humanoid hero (v9):
+// real Mixamo skeleton, mocap locomotion, IK action clips, face system,
+// engine physics landing, dynamic flight pose, and 7 gameplay screenshots
+// verified pixel-objectively (suit/gold coverage + NDC framing).
 import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -18,7 +19,11 @@ await page.goto("http://localhost:4173/", { waitUntil: "load", timeout: 60000 })
 await page.waitForTimeout(9000);
 await page.locator("text=START MISSION").first().click({ timeout: 15000 });
 await page.waitForTimeout(3000);
-const check = (name, ok, extra = "") => console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? " — " + extra : ""}`);
+const results = [];
+const check = (name, ok, extra = "") => {
+  results.push({ name, ok });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${extra ? " — " + extra : ""}`);
+};
 const ff = (s) => page.evaluate((t) => window.__engine.fastForward(t), s);
 
 /* ---------- structure gates ---------- */
@@ -26,91 +31,138 @@ const ff = (s) => page.evaluate((t) => window.__engine.fastForward(t), s);
 const r1 = await page.evaluate(() => {
   const e = window.__engine;
   const r = e.rig;
-  // head child count: expressive face has many parts
-  const head = r.joints.head;
-  const headParts = head ? head.children.length : 0;
-  const meshCount = (o) => { let n = 0; o.traverse((c) => { if (c.isMesh) n++; }); return n; };
+  let skinned = null;
+  r.group.traverse((o) => { if (o.isSkinnedMesh && !skinned) skinned = o; });
+  const byName = r.byName;
+  let fingerBones = 0;
+  byName.forEach((b, n) => { if (/Hand(Thumb|Index|Middle|Ring|Pinky)\d/.test(n)) fingerBones++; });
   return {
+    bones: r.bonesCount,
+    fingers: r.handFingerSegments,
+    fingerBones,
+    actions: r.mixerActions,
+    verts: skinned ? skinned.geometry.attributes.position.count : 0,
+    skinBones: skinned ? skinned.skeleton.bones.length : 0,
     joints: Object.keys(r.joints).length,
-    headParts,
-    totalMeshes: meshCount(r.group),
-    fingers: r.fingers.length,
     faceAPI: typeof r.setExpression === "function" && typeof r.updateFace === "function",
-    landClip: typeof r.playClip === "function",
-    suitBump: !!(r.joints.chest.children[0] && r.joints.chest.children[0].material.bumpMap),
+    clipAPI: typeof r.playClip === "function",
+    group: !!r.group && !!r.body,
   };
 });
-check("rig: 16 joints intact (compat)", r1.joints === 16, `joints=${r1.joints}`);
-check("face: expressive head built (brows/lids/eyes/mouth)", r1.headParts >= 14, `head parts=${r1.headParts}`);
-check("hands: articulated finger pivots", r1.fingers === 10, `fingers=${r1.fingers}`);
-check("suit: fabric bump map active", r1.suitBump === true);
-check("rig: expression + land APIs present", r1.faceAPI && r1.landClip);
+check("rig: real Mixamo skeleton (67 bones)", r1.bones === 67, `bones=${r1.bones}`);
+check("rig: articulated finger rig", r1.fingerBones >= 36 && r1.fingers >= 28, `finger bones=${r1.fingerBones}, segments=${r1.fingers}`);
+check("rig: mocap locomotion clips bound", r1.actions.includes("idle") && r1.actions.includes("walk") && r1.actions.includes("run"), r1.actions.join("+"));
+check("rig: one continuous skinned body mesh", r1.verts > 900 && r1.skinBones === 67, `verts=${r1.verts}, skin bones=${r1.skinBones}`);
+check("rig: engine surface intact (joints/fists/face/clips)", r1.joints >= 2 && r1.faceAPI && r1.clipAPI && r1.group, `joints=${r1.joints}`);
 
-// proportions: shoulders wide, heroic height, V-taper
-const r2b = await page.evaluate(() => {
-  const e = window.__engine;
-  const r = e.rig;
-  return { shLx: r.joints.shL.position.x, hipX: r.joints.hipL.position.x };
-});
-check("anatomy: broad shoulders vs waist (V-taper)", r2b.shLx / r2b.hipX > 1.9, `shoulder=${r2b.shLx.toFixed(2)} hip=${r2b.hipX.toFixed(2)}`);
+/* ---------- face system ---------- */
 
-/* ---------- behavior gates ---------- */
-
-// expressions change the face
 const ex = await page.evaluate(() => {
-  const e = window.__engine;
-  const r = e.rig;
-  const probe = () => {
-    const rig = window.__engine.rig;
-    return rig.joints.head.children.map((c) => c.type === "Group" && Math.abs(c.position.y - 0.062) < 0.07 ? +c.position.y.toFixed(3) : null).filter((v) => v !== null);
-  };
+  const r = window.__engine.rig;
   r.setExpression("surprise");
-  r.updateFace(0.2); r.updateFace(0.2); r.updateFace(0.2);
-  const up = probe();
+  for (let i = 0; i < 12; i++) r.updateFace(1 / 30);
+  const up = { lift: r.faceCur.lift, lid: r.faceCur.lid, open: r.faceCur.open };
   r.setExpression("anger");
-  r.updateFace(0.2); r.updateFace(0.2); r.updateFace(0.2);
-  const down = probe();
+  for (let i = 0; i < 12; i++) r.updateFace(1 / 30);
+  const down = { furrow: r.faceCur.furrow, press: r.faceCur.press };
   return { up, down };
 });
-const browMoved = ex.up.length >= 2 && ex.down.length >= 2 && ex.up[0] > ex.down[0];
-check("face: brows raise on surprise, furrow on anger", browMoved, JSON.stringify(ex));
+check("face: brows raise on surprise, lids widen", ex.up.lift > 0.015 && ex.up.lid > 1.1, JSON.stringify(ex.up));
+check("face: furrow + press on anger", ex.down.furrow > 0.4 && ex.down.press > 0.5, JSON.stringify(ex.down));
 
-// blink actually closes lids
+// autonomous blink clock
 const blink = await page.evaluate(() => {
-  const e = window.__engine;
-  const r = e.rig;
-  // force a blink
-  r["blinkT"] = 0.01;
-  r.updateFace(0.1);
-  r.updateFace(0.1);
-  return true;
+  const r = window.__engine.rig;
+  r["blinkT"] = 0.1;
+  r.updateFace(0.03);
+  r.updateFace(0.03);
+  return { blinkV: +r["blinkV"].toFixed(2) };
 });
-check("face: autonomous blink clock runs", blink);
+check("face: autonomous blink closes the lids", blink.blinkV > 0.7, JSON.stringify(blink));
+
+/* ---------- engine physics integration ---------- */
 
 // landing clip + squash fire on a fall
 await page.evaluate(() => {
   const e = window.__engine;
+  e["hp"] = 5000;
   e["pos"].set(30, 20, 120);
   e["vel"].set(0, -22, 0);
   e["grounded"] = false;
+  e["iT"] = 3600;
 });
 await ff(1.5);
 const land = await page.evaluate(() => {
   const e = window.__engine;
   const r = e.rig;
-  return { grounded: e["grounded"], squash: +r["squashV"].toFixed(2) };
+  return { grounded: e["grounded"], squash: +r["squashV"].toFixed(2), y: +e["pos"].y.toFixed(2) };
 });
-check("landing: squash + crouch on controlled falls", land.grounded && land.squash > 0.004, JSON.stringify(land));
+check("landing: engine fall resolves + squash fires", land.grounded && land.squash > 0.004, JSON.stringify(land));
 
-// dynamic flight pose responds to speed
+/* ---------- animation quality ---------- */
+
+// mocap walk: legs actually move through the public animate API
+const walk = await page.evaluate(() => {
+  const e = window.__engine;
+  const r = e.rig;
+  e["pos"].set(0, 0, 110);
+  r.group.position.copy(e["pos"]);
+  r.setPoseImmediate("stand");
+  const byName = r.byName;
+  const V = r.group.position.constructor;
+  const footL = byName.get("LeftFoot");
+  const st = { grounded: true, gSpd: 4.5, flat: 4.5, flyK: 0, moveMag: 1, blocking: 0, hurt: 0, slam: "none", cyclone: false, dash: false, punch: false, cruise: false, grabbed: false, threat: false };
+  for (let i = 0; i < 90; i++) r.animate(1 / 60, st);
+  const samples = [];
+  for (let i = 0; i < 60; i++) {
+    r.animate(1 / 60, st);
+    samples.push(+footL.getWorldPosition(new V()).y.toFixed(3));
+  }
+  return { min: Math.min(...samples), max: Math.max(...samples) };
+});
+check("anim: mocap walk drives the legs", walk.max - walk.min > 0.06, `foot y ${walk.min}..${walk.max}`);
+
+// dynamic flight pose responds to speed (measured in body space)
 const fly = await page.evaluate(() => {
   const e = window.__engine;
   const r = e.rig;
-  const slow = r.flyPose(0.1, 0);
-  const fast = r.flyPose(1.0, 0);
-  return { slowArm: slow.shL[0], fastArm: fast.shL[0], slowKnee: slow.kneeL[0], fastKnee: fast.kneeL[0] };
+  const byName = r.byName;
+  const V = r.group.position.constructor;
+  const measure = (flat, frames = 40) => {
+    const st = { grounded: false, gSpd: 0, flat, flyK: 1, moveMag: 0, blocking: 0, hurt: 0, slam: "none", cyclone: false, dash: false, punch: false, cruise: false, grabbed: false, threat: false };
+    for (let i = 0; i < frames; i++) r.animate(1 / 60, st);
+    const arm = byName.get("LeftArm");
+    arm.updateWorldMatrix(true, false);
+    const elbow = byName.get("LeftForeArm").getWorldPosition(new V());
+    const sh = arm.getWorldPosition(new V());
+    const dir = elbow.clone().sub(sh).normalize();
+    const bq = r.body.getWorldQuaternion(arm.quaternion.clone());
+    return dir.applyQuaternion(bq.invert()).toArray().map((v) => +v.toFixed(2));
+  };
+  return { slow: measure(2), fast: measure(62) };
 });
-check("flight: pose sweeps with speed", Math.abs(fly.fastArm - fly.slowArm) > 0.15 && fly.fastKnee > fly.slowKnee, JSON.stringify(fly));
+check("flight: pose sweeps with speed", fly.fast[2] < fly.slow[2] - 0.2, `arm z-dir hover=${fly.slow} flight=${fly.fast}`);
+
+// IK punch clip reaches out
+const punch = await page.evaluate(() => {
+  const e = window.__engine;
+  const r = e.rig;
+  const byName = r.byName;
+  const V = r.group.position.constructor;
+  r.setPoseImmediate("stand");
+  r.playClip("cross", 0.6);
+  const bq = r.body.getWorldQuaternion(byName.get("RightArm").quaternion.clone());
+  let best = -1;
+  for (let i = 0; i < 50; i++) {
+    r.animate(1 / 60, { grounded: true, gSpd: 0, flat: 0, flyK: 0, moveMag: 0, blocking: 0, hurt: 0, slam: "none", cyclone: false, dash: false, punch: true, cruise: false, grabbed: false, threat: false });
+    const hand = byName.get("RightHand");
+    hand.updateWorldMatrix(true, false);
+    const p = hand.getWorldPosition(new V()).sub(r.group.position).applyQuaternion(bq.invert().clone());
+    if (p.z > best) best = p.z;
+  }
+  return +best.toFixed(2);
+});
+check("combat: IK punch extends the arm forward", punch > 0.35, `striking wrist forward reach ${punch}m`);
 
 /* ---------- screenshots (7 required views) ---------- */
 
@@ -131,10 +183,7 @@ const shot = async (name, camPos, pose, extra) => {
   const dataUrl = await page.evaluate((p) => {
     const e = window.__engine;
     e.paused = true;
-    if (p.pose === "fly") e.rig.setPoseImmediate(e.rig.flyPose(0.85, 1.2));
-    else if (p.pose === "hover") e.rig.setPoseImmediate({ spine: [-0.07, 0, 0], chest: [0.05, 0, 0], shL: [-0.36, 0.12, 0.34], elL: [-0.66, 0, 0.12], shR: [-0.36, -0.12, -0.34], elR: [-0.66, 0, -0.12], hipL: [0.32, 0, 0.11], kneeL: [0.6, 0, 0], hipR: [0.19, 0, -0.11], kneeR: [0.38, 0, 0] });
-    else if (p.pose === "punch") e.rig.setPoseImmediate({ spine: [-0.08, -0.38, 0], shR: [-1.66, -0.1, -0.08], elR: [-0.05, 0, 0], shL: [1.0, 0.22, 0.2], elL: [-1.16, 0, 0], hipL: [-0.36, 0, 0.12], kneeL: [0.52, 0, 0], hipR: [0.46, 0, -0.12], kneeR: [0.3, 0, 0] });
-    else if (p.pose === "stand") e.rig.setPoseImmediate({ spine: [0.1, 0, 0], chest: [0.07, 0, 0], shL: [-0.5, 0, 0.34], elL: [-0.72, 0, 0.1], shR: [-0.5, 0, -0.34], elR: [-0.72, 0, -0.1], hipL: [-0.06, 0, 0.06], kneeL: [0.12, 0, 0], hipR: [-0.06, 0, -0.06], kneeR: [0.12, 0, 0] });
+    if (p.pose !== "none") e.rig.setPoseImmediate(p.pose);
     if (p.pose === "fly") { e.rig.group.rotation.set(0, 0.4, 0); e.rig.body.rotation.x = 1.05; e.rig.body.rotation.z = 0.18; }
     else { e.rig.group.rotation.set(0, p.yaw ?? 0, 0); e.rig.body.rotation.set(0, 0, 0); }
     e.rig.group.position.copy(e["pos"]);
@@ -166,8 +215,7 @@ await shot("combat", { cx: 2.8, cy: 1.8, cz: 113.6, ...H }, "punch", (e) => {
 await page.evaluate(() => { const e = window.__engine; e.paused = false; });
 
 // heavy attack fx shot (shockwave, ground dust) mid-game
-await shot("heavyfx", { cx: 4.5, cy: 2.4, cz: 114.5, tx: 0, ty: 1.2, tz: 110, pose: "none" }, "none", (e) => {
-  e.rig.setPoseImmediate({ spine: [0.42, 0, 0], shL: [-0.4, 0.12, 0.16], shR: [-0.4, -0.12, -0.16], hipL: [0.48, 0, 0.2], kneeL: [0.6, 0, 0], hipR: [0.48, 0, -0.2], kneeR: [0.6, 0, 0] });
+await shot("heavyfx", { cx: 4.5, cy: 2.4, cz: 114.5, tx: 0, ty: 1.2, tz: 110 }, "guard", (e) => {
   e.rig.body.rotation.x = 0.35;
   e.fx.ring(0, 0.4, 112, 0xffd23f, 7, 0.5, true, 2.2);
   e.fx.smoke(0, 0.5, 112, 8, 6, 2.5, 0x9a9098, 1.6);
@@ -183,15 +231,13 @@ const framed = await page.evaluate(() => {
   const project = (x, y, z) => {
     const v = new (Object.getPrototypeOf(e.camera.position).constructor)(x, y, z);
     v.project(cam);
-    return { x: v.x, y: v.y, w: v.w ?? 1 };
+    return { x: v.x, y: v.y };
   };
   const head = project(p.x, p.y + 1.75, p.z);
   const feet = project(p.x, p.y - 0.1, p.z);
-  const spanY = Math.abs(head.y - feet.y);
-  const spanX = Math.abs(head.x - feet.x);
   return {
     inFrame: Math.abs(head.x) < 0.85 && Math.abs(feet.x) < 0.85 && Math.abs(head.y) < 0.95,
-    spanY: +spanY.toFixed(2), spanX: +spanX.toFixed(2),
+    spanY: +Math.abs(head.y - feet.y).toFixed(2), spanX: +Math.abs(head.x - feet.x).toFixed(2),
   };
 });
 check("shots: hero well framed (NDC span)", framed.inFrame && framed.spanY + framed.spanX > 0.25, JSON.stringify(framed));
@@ -220,6 +266,8 @@ for (const f of ["char-front", "char-side", "char-back", "char-fly", "char-hover
   check(`shot: ${f} shows the blue-suited hero`, r.pct > 0.4, `suit pixels ${r.pct}%`);
 }
 
+const fails = results.filter((r) => !r.ok).length;
+console.log(`\n${results.length - fails}/${results.length} PASS`);
 console.log(errors.length ? `ERRORS: ${errors.length} ${JSON.stringify(errors.slice(0, 6))}` : "ERRORS: 0 []");
 await launch.close();
-process.exit(errors.length ? 1 : 0);
+process.exit(errors.length || fails ? 1 : 0);
