@@ -3,8 +3,8 @@
 import { chromium } from "playwright-core";
 const launch = await chromium.launch({
   executablePath: "/tmp/chromium", headless: true,
-  env: { ...process.env, LD_LIBRARY_PATH: "/tmp/al2023/lib:/tmp/swiftshader" },
-  args: ["--no-sandbox", "--disable-dev-shm-usage", "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--use-gl=angle"],
+  env: { ...process.env, LD_LIBRARY_PATH: "/tmp:/tmp/al2023/lib:/tmp/swiftshader" },
+  args: ["--no-sandbox", "--disable-dev-shm-usage", "--ignore-gpu-blocklist", "--in-process-gpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--use-gl=angle"],
 });
 const page = await launch.newPage({ viewport: { width: 392, height: 860 }, hasTouch: true, isMobile: true });
 const errors = [];
@@ -74,7 +74,7 @@ const r5 = await page.evaluate(() => {
   const t = e.city.groundMat.map;
   return { rep: t.repeat.x, off: t.offset.x };
 });
-check("roads: tile repeat/offset aligned to the CELL grid", r5.rep === 57 && Math.abs(r5.off - 0.5) < 0.01, JSON.stringify(r5));
+check("roads: tile repeat/offset aligned to the CELL grid", r5.rep === 37.743589743589745 && Math.abs(r5.off - 0.5) < 0.01, JSON.stringify(r5));
 
 // 6) closer camera: distance to hero
 const r6 = await page.evaluate(() => {

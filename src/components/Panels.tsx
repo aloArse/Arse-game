@@ -200,7 +200,7 @@ export function SettingsPanel({ game, onClose, onToggleMute, muted }: {
 
       <div className="mb-2 mt-4 font-hud text-[10px] tracking-widest text-white/40">گرافیک</div>
       <div className="grid grid-cols-4 gap-1.5">
-        {([["low", "کم"], ["medium", "متوسط"], ["high", "بالا"], ["ultra", "اولترا"]] as [Quality, string][]).map(([q, fa]) => (
+        {([["auto", "خودکار"], ["low", "کم"], ["medium", "متوسط"], ["high", "بالا"], ["ultra", "اولترا"]] as [Quality, string][]).map(([q, fa]) => (
           <button key={q} onClick={() => patch({ quality: q })}
             className={`quality-btn ${st.quality === q ? "quality-on" : ""}`}>
             <Monitor size={13} />

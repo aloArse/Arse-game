@@ -1,6 +1,7 @@
 // ---------- Destructible 3D city: instanced slab towers, debris physics, collapse ----------
 import * as THREE from "three";
 import type { FX } from "./fx";
+import { WATER_X0 } from "./water";
 
 export const CELL = 78;
 // 19x19 with district zoning — downtown core, midtown, outskirts and the
@@ -101,6 +102,44 @@ interface FacadeStyleDef {
   emissiveNight: number;
 }
 
+/** linear (non-color) data texture for PBR maps */
+function mkTexLinear(c: HTMLCanvasElement, aniso = 8): THREE.CanvasTexture {
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(1, 1);
+  t.anisotropy = aniso;
+  return t;
+}
+
+/** Sobel-derived normal map from a canvas's luminance (tileable) */
+function normalFromCanvas(src: HTMLCanvasElement, strength = 2.2): THREE.CanvasTexture {
+  const w = src.width, h = src.height;
+  const g = src.getContext("2d")!;
+  const img = g.getImageData(0, 0, w, h);
+  const lum = (i: number) => (img.data[i] * 0.299 + img.data[i + 1] * 0.587 + img.data[i + 2] * 0.114) / 255;
+  const out = document.createElement("canvas");
+  out.width = w; out.height = h;
+  const og = out.getContext("2d")!;
+  const oimg = og.createImageData(w, h);
+  const at = (x: number, y: number) => lum(((y + h) % h * w + (x + w) % w) * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = (at(x + 1, y) - at(x - 1, y)) * strength;
+      const dy = (at(x, y + 1) - at(x, y - 1)) * strength;
+      let nx = -dx, ny = dy, nz = 1;
+      const l = Math.hypot(nx, ny, nz);
+      nx /= l; ny /= l; nz /= l;
+      const i = (y * w + x) * 4;
+      oimg.data[i] = (nx * 0.5 + 0.5) * 255;
+      oimg.data[i + 1] = (ny * 0.5 + 0.5) * 255;
+      oimg.data[i + 2] = (nz * 0.5 + 0.5) * 255;
+      oimg.data[i + 3] = 255;
+    }
+  }
+  og.putImageData(oimg, 0, 0);
+  return mkTexLinear(out);
+}
+
 function mkTex(c: HTMLCanvasElement): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -151,7 +190,11 @@ function litWindows(g: CanvasRenderingContext2D, cells: [number, number, number,
 
 function buildFacadeStyles(): FacadeStyleDef[] {
   const W = 256, H = 512;
-  const defs: { draw: (g: CanvasRenderingContext2D) => [number, number, number, number][]; mat: THREE.MeshStandardMaterialParameters; tint: [number, number, number]; night: number }[] = [
+  const defs: {
+    draw: (g: CanvasRenderingContext2D) => [number, number, number, number][];
+    pbr: { baseRough: number; glassRough: number; baseMetal: number; glassMetal: number; ns: number; envInt: number };
+    tint: [number, number, number]; night: number;
+  }[] = [
     // ---- 0 glassTower: 8 floors, curtain wall ----
     {
       draw: (g) => {
@@ -176,7 +219,7 @@ function buildFacadeStyles(): FacadeStyleDef[] {
         noise(g, W, H, 300, 0.05);
         return cells;
       },
-      mat: { roughness: 0.3, metalness: 0.55 },
+      pbr: { baseRough: 0.34, glassRough: 0.14, baseMetal: 0.5, glassMetal: 0.82, ns: 0.55, envInt: 1.25 },
       tint: [0.58, 0.3, 0.62], night: 1.3,
     },
     // ---- 1 modernBand: 6 floors, ribbon windows + white concrete ----
@@ -204,7 +247,7 @@ function buildFacadeStyles(): FacadeStyleDef[] {
         }
         return cells;
       },
-      mat: { roughness: 0.6, metalness: 0.12 },
+      pbr: { baseRough: 0.62, glassRough: 0.22, baseMetal: 0.12, glassMetal: 0.55, ns: 0.7, envInt: 0.9 },
       tint: [0.12, 0.08, 0.8], night: 1.15,
     },
     // ---- 2 concretePunch: 6 floors, punched windows ----
@@ -233,7 +276,7 @@ function buildFacadeStyles(): FacadeStyleDef[] {
         }
         return cells;
       },
-      mat: { roughness: 0.88, metalness: 0.04 },
+      pbr: { baseRough: 0.88, glassRough: 0.4, baseMetal: 0.04, glassMetal: 0.2, ns: 0.9, envInt: 0.55 },
       tint: [0.1, 0.1, 0.82], night: 1.1,
     },
     // ---- 3 brickWalkup: 4 floors, brick + white frames + balconies ----
@@ -290,7 +333,7 @@ function buildFacadeStyles(): FacadeStyleDef[] {
         }
         return cells;
       },
-      mat: { roughness: 0.95, metalness: 0.02 },
+      pbr: { baseRough: 0.95, glassRough: 0.42, baseMetal: 0.02, glassMetal: 0.18, ns: 1.15, envInt: 0.4 },
       tint: [0.04, 0.12, 0.78], night: 1.0,
     },
     // ---- 4 artDeco: 8 floors, vertical piers + crown ----
@@ -328,7 +371,7 @@ function buildFacadeStyles(): FacadeStyleDef[] {
         g.fillRect(0, 10, W, 4);
         return cells;
       },
-      mat: { roughness: 0.8, metalness: 0.05 },
+      pbr: { baseRough: 0.78, glassRough: 0.34, baseMetal: 0.08, glassMetal: 0.35, ns: 0.85, envInt: 0.7 },
       tint: [0.1, 0.14, 0.8], night: 1.05,
     },
     // ---- 5 industrial: corrugated metal shed, clerestory strip, roll-up door ----
@@ -385,7 +428,7 @@ function buildFacadeStyles(): FacadeStyleDef[] {
         g.fillRect(0, H - 8, W, 8);
         return cells;
       },
-      mat: { roughness: 0.55, metalness: 0.45 },
+      pbr: { baseRough: 0.58, glassRough: 0.3, baseMetal: 0.42, glassMetal: 0.5, ns: 1.05, envInt: 0.8 },
       tint: [0.58, 0.06, 0.78], night: 0.6,
     },
   ];
@@ -396,6 +439,50 @@ function buildFacadeStyles(): FacadeStyleDef[] {
     const g = c.getContext("2d")!;
     const cells = d.draw(g);
     const tex = mkTex(c);
+
+    // ---- PBR: normal from albedo relief (windows recess, frames raised) ----
+    const nTex = normalFromCanvas(c, 2.0 * d.pbr.ns);
+
+    // ---- roughness map: base value, glass cells glossier, grime streaks ----
+    const rc = document.createElement("canvas");
+    rc.width = W; rc.height = H;
+    const rg = rc.getContext("2d")!;
+    const rBase = Math.round(d.pbr.baseRough * 255);
+    rg.fillStyle = `rgb(${rBase},${rBase},${rBase})`;
+    rg.fillRect(0, 0, W, H);
+    const rGlass = Math.round(d.pbr.glassRough * 255);
+    for (const [x, y, w, h] of cells) {
+      const gr = rg.createLinearGradient(x, y, x, y + h);
+      gr.addColorStop(0, `rgb(${rGlass},${rGlass},${rGlass})`);
+      gr.addColorStop(0.5, `rgb(${Math.max(0, rGlass - 14)},${Math.max(0, rGlass - 14)},${Math.max(0, rGlass - 14)})`);
+      gr.addColorStop(1, `rgb(${rGlass},${rGlass},${rGlass})`);
+      rg.fillStyle = gr;
+      rg.fillRect(x, y, w, h);
+    }
+    // weathering: vertical grime streaks (higher rough)
+    for (let i = 0; i < 26; i++) {
+      const gx = Math.random() * W, gy = Math.random() * H * 0.4;
+      const gw = 3 + Math.random() * 9, gh = H * (0.2 + Math.random() * 0.5);
+      const a = 0.05 + Math.random() * 0.09;
+      rg.fillStyle = `rgba(255,255,255,${a})`;
+      rg.fillRect(gx, gy, gw, gh);
+    }
+    const rTex = mkTexLinear(rc);
+
+    // ---- metalness map: metallic glass on curtain styles ----
+    const mc = document.createElement("canvas");
+    mc.width = W; mc.height = H;
+    const mg = mc.getContext("2d")!;
+    const mBase = Math.round(d.pbr.baseMetal * 255);
+    mg.fillStyle = `rgb(${mBase},${mBase},${mBase})`;
+    mg.fillRect(0, 0, W, H);
+    if (d.pbr.glassMetal > d.pbr.baseMetal) {
+      const mGlass = Math.round(d.pbr.glassMetal * 255);
+      mg.fillStyle = `rgb(${mGlass},${mGlass},${mGlass})`;
+      for (const [x, y, w, h] of cells) mg.fillRect(x, y, w, h);
+    }
+    const mTex = mkTexLinear(mc);
+
     // emissive canvas
     const ec = document.createElement("canvas");
     ec.width = W; ec.height = H;
@@ -404,7 +491,11 @@ function buildFacadeStyles(): FacadeStyleDef[] {
     const emis = mkTex(ec);
     const mat = new THREE.MeshStandardMaterial({
       map: tex, emissiveMap: emis, emissive: new THREE.Color(0xffc98a),
-      emissiveIntensity: 0.02, ...d.mat,
+      emissiveIntensity: 0.02,
+      normalMap: nTex, normalScale: new THREE.Vector2(d.pbr.ns, d.pbr.ns),
+      roughnessMap: rTex, roughness: 1,
+      metalnessMap: mTex, metalness: 1,
+      envMapIntensity: d.pbr.envInt,
     });
     return { mat, tintH: d.tint[0], tintS: d.tint[1], tintL: d.tint[2], emissiveNight: d.night };
   });
@@ -544,8 +635,46 @@ function groundTexture(): THREE.CanvasTexture {
   t.offset.set(0.5, 0.5); // align tile-center roads with the road grid
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
+
+  // ---- asphalt relief normal (aggregate + curb lips) ----
+  const n = normalFromCanvas(c, 1.35);
+  n.repeat.set(GRID * 3, GRID * 3);
+  n.offset.set(0.5, 0.5);
+  groundMaps.normal = n;
+
+  // ---- roughness variation: asphalt rough, road paint & sidewalk smoother ----
+  const rc = document.createElement("canvas");
+  rc.width = rc.height = 256;
+  const rg = rc.getContext("2d")!;
+  rg.fillStyle = "rgb(232,232,232)";   // base asphalt ~0.91 rough
+  rg.fillRect(0, 0, 256, 256);
+  // traveled lanes are polished slightly
+  rg.fillStyle = "rgb(198,198,198)";
+  rg.fillRect(M - 8, 0, 16, 256);
+  rg.fillRect(0, M - 8, 256, 16);
+  // paint + curbs smooth
+  rg.fillStyle = "rgb(160,160,160)";
+  for (const p of [30, 64, 96, 160, 192, 226]) {
+    rg.fillRect(M - 1, p, 2, 12);
+    rg.fillRect(p, M - 1, 12, 2);
+  }
+  rg.fillRect(M - 9, 0, 1, 256); rg.fillRect(M + 8, 0, 1, 256);
+  rg.fillRect(0, M - 9, 256, 1); rg.fillRect(0, M + 8, 256, 1);
+  // patchy repairs
+  for (let i = 0; i < 18; i++) {
+    rg.fillStyle = `rgba(255,255,255,${0.04 + Math.random() * 0.06})`;
+    rg.fillRect(Math.random() * 256, Math.random() * 256, 10 + Math.random() * 26, 8 + Math.random() * 16);
+  }
+  const rt = new THREE.CanvasTexture(rc);
+  rt.wrapS = rt.wrapT = THREE.RepeatWrapping;
+  rt.repeat.set(GRID * 3, GRID * 3);
+  rt.offset.set(0.5, 0.5);
+  groundMaps.rough = rt;
   return t;
 }
+
+/** PBR maps for the ground plane (filled by groundTexture) */
+const groundMaps: { normal?: THREE.CanvasTexture; rough?: THREE.CanvasTexture } = {};
 
 /* ---------------- city ---------------- */
 
@@ -625,18 +754,28 @@ export class City {
     }
     if (this.debrisMesh.instanceColor) this.debrisMesh.instanceColor.needsUpdate = true;
 
-    // ground
+    // ground — west sheet only: the east side becomes the waterfront bay
+    // (the bay + quay live in water.ts). Left edge keeps the original road
+    // grid phase so streets still line up tile-perfectly.
     const gTex = groundTexture();
-    const groundMat = new THREE.MeshStandardMaterial({ map: gTex, roughness: 0.95, metalness: 0.05, color: 0xd8dce4 });
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: gTex, roughness: 1, metalness: 0.05, color: 0xd8dce4,
+      normalMap: groundMaps.normal, roughnessMap: groundMaps.rough,
+      normalScale: new THREE.Vector2(0.5, 0.5),
+      envMapIntensity: 0.18,
+    });
     this.groundMat = groundMat;
+    const westW = CELL * GRID * 1.5 + (WATER_X0);      // 2944m of land
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(CELL * GRID * 3, CELL * GRID * 3),
+      new THREE.PlaneGeometry(westW, CELL * GRID * 3),
       groundMat,
     );
-    gTex.repeat.set(GRID * 3, GRID * 3);
+    gTex.repeat.set(westW / CELL, GRID * 3);
+    if (groundMaps.normal) groundMaps.normal.repeat.set(westW / CELL, GRID * 3);
+    if (groundMaps.rough) groundMaps.rough.repeat.set(westW / CELL, GRID * 3);
     ground.rotation.x = -Math.PI / 2;
-    ground.position.y = 0;
-    ground.receiveShadow = false;
+    ground.position.set(-CELL * GRID * 1.5 + westW / 2, 0, 0);
+    ground.receiveShadow = true;
     this.groundMesh = ground;
     this.group.add(ground);
 
@@ -957,10 +1096,22 @@ export class City {
   }
 
   /** real sun shadows (high/ultra quality) */
-  setShadows(on: boolean): void {
-    for (const mesh of this.slabMeshes) mesh.castShadow = on;
+  setShadows(on: boolean, slabShadows = true): void {
+    for (const mesh of this.slabMeshes) mesh.castShadow = on && slabShadows;
     if (this.groundMesh) this.groundMesh.receiveShadow = on;
     if (this.groundMat) this.groundMat.needsUpdate = true;
+  }
+
+  /** texture filtering quality (driven by the graphics tier) */
+  setAnisotropy(n: number): void {
+    const bump = (t: THREE.Texture | null | undefined) => { if (t) { t.anisotropy = n; t.needsUpdate = true; } };
+    for (const style of this.facadeStyles) {
+      const m = style.mat;
+      bump(m.map); bump(m.normalMap); bump(m.roughnessMap); bump(m.metalnessMap); bump(m.emissiveMap);
+    }
+    if (this.groundMat) {
+      bump(this.groundMat.map); bump(this.groundMat.normalMap); bump(this.groundMat.roughnessMap);
+    }
   }
 
   private cellKey(x: number, z: number): number {

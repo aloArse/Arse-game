@@ -8,17 +8,18 @@ import { Enemies, BOSS_TYPES, type EKind, type Enemy } from "./enemies";
 import { audio } from "../game/audio";
 import { installKeyboard, moveAxis, vertAxis, strafeAxis, holdStrike, holdBlast, holdBlock, holdVision, take, clearAll } from "../game/input";
 import { ABILITIES, abilityById } from "../game/abilities";
-import { settings, qualityProfile } from "../game/settings";
+import { settings } from "../game/settings";
 import { makeHud, type HudState, type RunStats } from "../game/types";
 import { Weather } from "./weather";
 import { SpaceLayer } from "./space";
 import { Traffic, tickLightClock, lightPhase } from "./traffic";
 import { NpcSystem } from "./npc";
 import { Street } from "./street";
-import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
-import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
-import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
-import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import {
+  buildPipeline, buildSunFlare, EnvReflections, AdaptiveGfx, GFX_PROFILES,
+  type UltraPipeline, type GfxTier, type GfxProfile, type LensflareHandle,
+} from "./graphics";
+import { Water } from "./water";
 
 const clamp = (v: number, a: number, b: number): number => (v < a ? a : v > b ? b : v);
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -38,6 +39,7 @@ const SPACE_ALT = 1250;
 /** the battle zone: central plaza */
 const ZONE = new THREE.Vector3(0, 0, 0);
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const _c1 = new THREE.Color();
 const BOUND = CITY_HALF + 150;
 
 interface Shot {
@@ -110,7 +112,6 @@ export class Engine {
   private fireCount = 0;
   /** auto-aim assist from settings */
   private autoAim = true;
-  private shadowsOn = false;
   /** XP progression */
   private xp = 0;
   private level = 1;
@@ -187,11 +188,21 @@ export class Engine {
 
   // run
   private wave = 0; private quota = 0; private spawned = 0;
-  /* postprocessing (adaptive bloom) */
-  private composer: EffectComposer | null = null;
-  private bloomOn = true;
-  private fpsEma = 60;
-  private lowFpsT = 0;
+  /* ultra graphics: post pipeline, adaptive controller, env, water, flare */
+  private pipeline: UltraPipeline | null = null;
+  gfx!: AdaptiveGfx;
+  private env!: EnvReflections;
+  private envBuilt = false;
+  private envOn = true;
+  private water!: Water;
+  private waterWaveScale = 1;
+  private sunFlare!: LensflareHandle;
+  private bloomBase = 0.78;
+  private speedFx = 0;
+  private camBank = 0;
+  private shadowState = false;
+  private mobile = false;
+  private weakGpu = false;
   /* viltrumite aging — power grows with age, persists across runs */
   private heroAge = 18;
   private ageFlashT = 0;
@@ -234,6 +245,8 @@ export class Engine {
     const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8;
     const cores = navigator.hardwareConcurrency ?? 8;
     const lowPower = mobile && (memory <= 4 || cores <= 4);
+    this.mobile = mobile;
+    this.weakGpu = lowPower;
     const dprLimit = lowPower ? 1.15 : mobile ? 1.45 : 1.8;
     const dpr = Math.min(window.devicePixelRatio || 1, dprLimit);
     this.renderer = new THREE.WebGLRenderer({
@@ -255,12 +268,17 @@ export class Engine {
 
     this.scene.fog = new THREE.FogExp2(0x5a4a72, 0.0017);
 
-    const qp = qualityProfile(settings.get().quality);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qp.pixelRatio));
+    // ---- adaptive graphics controller (auto → boot probe, else manual) ----
+    const stQ = settings.get().quality;
+    const manual = stQ !== "auto";
+    const bootTier: GfxTier = manual ? (stQ as GfxTier) : this.weakGpu ? "medium" : "high";
+    this.gfx = new AdaptiveGfx(bootTier, manual);
+    this.gfx.onApply = (p) => this.applyProfile(p);
+    const qp = GFX_PROFILES[bootTier];
     this.shakeEnabled = settings.get().shake;
 
     this.buildLights();
-    this.weather = new Weather(this.scene, qp.clouds);
+    this.weather = new Weather(this.scene, qp.clouds, qp.cirrus);
     this.space = new SpaceLayer(this.scene, qp.clouds);
     this.traffic = new Traffic(this.scene, CITY_HALF, 78, qp.traffic);
     this.npc = new NpcSystem(this.scene, Math.min(1, qp.traffic * 1.1), CITY_HALF, 78);
@@ -269,23 +287,26 @@ export class Engine {
 
     this.fx = new FX(this.scene);
     this.city = new City(this.scene);
-    this.city.setShadows(qualityProfile(settings.get().quality).shadows);
-    this.setShadows(qualityProfile(settings.get().quality).shadows);
     this.city.onRebuild = (b) => this.onCityRebuild(b);
     this.enemies = new Enemies(this.scene);
 
-    // cinematic bloom pipeline (auto-disables on weak GPUs)
+    // ---- ultra post pipeline (bloom + speed lines + motion blur + grade + FXAA) ----
     try {
-      const composer = new EffectComposer(this.renderer);
-      composer.addPass(new RenderPass(this.scene, this.camera));
-      const bloom = new UnrealBloomPass(
-        new THREE.Vector2(window.innerWidth, window.innerHeight),
-        0.72, 0.55, 0.82,
-      );
-      composer.addPass(bloom);
-      composer.addPass(new OutputPass());
-      this.composer = composer;
-    } catch { this.composer = null; }
+      this.pipeline = buildPipeline(this.renderer, this.scene, this.camera, bootTier);
+    } catch { this.pipeline = null; }
+
+    // ---- environment reflections (PMREM from the live sky palette) ----
+    this.env = new EnvReflections(this.renderer);
+
+    // ---- waterfront bay (east side of the city) ----
+    this.water = new Water(this.scene);
+
+    // ---- cinematic sun lens flare ----
+    this.sunFlare = buildSunFlare(this.sunLight);
+
+    // apply the boot tier once every subsystem exists
+    this.gfx.apply();
+    if (!manual) this.gfx.beginProbe();
     this.trail = new Trail(this.scene, 28, 0xaad6ff, 0.55);
     this.fistTrailL = new Trail(this.scene, 11, 0xffe9b0, 0.34);
     this.fistTrailR = new Trail(this.scene, 11, 0xffe9b0, 0.34);
@@ -293,6 +314,7 @@ export class Engine {
     this.activeSkin = settings.get().skin;
     this.rig = new Hero(skinById(this.activeSkin).pal);
     this.scene.add(this.rig.group);
+    this.syncHeroShadow();
 
     this.buildShield();
     this.buildPools();
@@ -413,11 +435,11 @@ export class Engine {
   }
 
   private onResize = (): void => {
-    this.composer?.setSize(window.innerWidth, window.innerHeight);
     const w = window.innerWidth, h = window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
+    this.pipeline?.setSize(w, h, this.renderer.getPixelRatio());
   };
 
   private onContextLost = (event: Event): void => {
@@ -428,6 +450,12 @@ export class Engine {
   private onContextRestored = (): void => {
     this.contextLost = false;
     this.last = performance.now();
+    // GPU resources were lost with the context: rebuild env + post targets
+    try {
+      this.applyProfile(this.gfx.profile);
+      this.envBuilt = false;
+      if (this.envOn) { this.envBuilt = true; this.env.rebuild(this.scene, this.gfx.profile.envIntensity); }
+    } catch { /* best effort */ }
   };
 
   destroy(): void {
@@ -439,6 +467,9 @@ export class Engine {
     audio.stopMusic();
     this.enemies.clear();
     this.city.dispose();
+    this.pipeline?.dispose();
+    this.env.dispose();
+    this.water.dispose();
     this.renderer.dispose();
   }
 
@@ -546,15 +577,12 @@ export class Engine {
       }
 
       if (!this.contextLost) {
-        // adaptive quality: drop bloom if the device can't hold ~30fps
-        this.fpsEma = this.fpsEma * 0.95 + (1 / Math.max(0.001, raw)) * 0.05;
-        if (this.bloomOn && this.composer) {
-          if (this.fpsEma < 28) {
-            this.lowFpsT += raw;
-            if (this.lowFpsT > 2.5) { this.bloomOn = false; }
-          } else this.lowFpsT = Math.max(0, this.lowFpsT - raw * 0.5);
-        }
-        if (this.bloomOn && this.composer) this.composer.render();
+        // adaptive graphics: frame-time EMA with hysteresis + cooldowns
+        this.gfx.frame(raw * 1000, this.tReal, this.mobile, this.weakGpu);
+        this.updateFlightVfx(raw);
+        const p = this.gfx.profile;
+        const usePost = p.bloom || p.grade || p.fxaa || p.speedLines || p.motionBlur;
+        if (this.pipeline && usePost) this.pipeline.composer.render();
         else this.renderer.render(this.scene, this.camera);
       }
       this.raf = requestAnimationFrame(this.loop);
@@ -565,6 +593,106 @@ export class Engine {
       this.hooks.onFatal?.(message);
     }
   };
+
+  /** apply a graphics profile (tier change / dynamic resolution step) */
+  private applyProfile(p: GfxProfile): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, p.pixelRatio) * this.gfx.renderScale;
+    this.renderer.setPixelRatio(dpr);
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+
+    // shadows: soft filtering + tier-sized maps + material recompile on toggle
+    if (p.shadows !== this.shadowState) {
+      this.shadowState = p.shadows;
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+        if (m) (Array.isArray(m) ? m : [m]).forEach((mm) => { mm.needsUpdate = true; });
+      });
+    }
+    this.renderer.shadowMap.enabled = p.shadows;
+    // three r0.186 removed PCFSoftShadowMap (it silently coerced the type back
+    // to PCF and forced a full material recompile on the first frame). Soft
+    // filtering is now the PCF vogel-disk kernel scaled by light.shadow.radius
+    // (in texels), so the profile's shadowSoft flag drives that radius instead.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.sunLight.shadow.radius = p.shadowSoft ? 4 : 1;
+    this.sunLight.castShadow = p.shadows;
+    this.sunLight.shadow.mapSize.set(p.shadowMapSize, p.shadowMapSize);
+    if (this.sunLight.shadow.map) {
+      this.sunLight.shadow.map.dispose();
+      this.sunLight.shadow.map = null;
+    }
+    this.city.setShadows(p.shadows, p.slabShadows);
+    this.syncHeroShadow();
+
+    // texture filtering
+    this.city.setAnisotropy(Math.min(p.anisotropy, this.renderer.capabilities.getMaxAnisotropy()));
+
+    // post pipeline passes
+    if (this.pipeline) {
+      this.pipeline.bloom.enabled = p.bloom;
+      this.pipeline.bloom.strength = p.bloomStrength;
+      this.pipeline.speedLines.enabled = p.speedLines;
+      this.pipeline.grade.enabled = p.grade;
+      this.pipeline.fxaa.enabled = p.fxaa;
+      this.pipeline.afterimage.enabled = false;
+      this.pipeline.setSize(window.innerWidth, window.innerHeight, dpr);
+    }
+    this.bloomBase = p.bloomStrength;
+
+    // environment reflections
+    this.envOn = p.env;
+    this.scene.environmentIntensity = p.env ? p.envIntensity : 0;
+    if (p.env && !this.envBuilt) {
+      this.envBuilt = true;
+      this.env.rebuild(this.scene, p.envIntensity);
+    }
+
+    // water + sky detail level
+    this.waterWaveScale = p.tier === "low" ? 0.7 : 1;
+    this.weather.setCirrus(p.cirrus);
+    this.sunFlare.visible = p.tier !== "low";
+  }
+
+  /** hero rig is (re)created after the boot profile apply and on skin swap:
+   *  keep its shadow flags in sync with the active graphics profile. The hero
+   *  casts but does not receive: the sun shadow bias/blur are tuned for
+   *  city-scale geometry, and self-shadowing a 2-unit skinned rig with that
+   *  kernel looks patchy, so the rig stays cleanly lit. */
+  private syncHeroShadow(): void {
+    const on = this.gfx.profile.shadows;
+    this.rig?.group.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.isMesh) { m.castShadow = on; m.receiveShadow = false; }
+    });
+  }
+
+  /** flight-speed visual feedback: bloom surge, speed lines, motion blur */
+  private updateFlightVfx(raw: number): void {
+    const speed = this.vel.length();
+    const k = clamp((speed - 22) / 42, 0, 1);
+    this.speedFx += (k - this.speedFx) * Math.min(1, raw * 3);
+    if (!this.pipeline) return;
+    const pl = this.pipeline;
+    const su = pl.speedLines.uniforms as Record<string, THREE.IUniform>;
+    su.uStrength.value = this.speedFx * 0.85;
+    su.uDash.value = this.dashT > 0 ? 0.45 : 0;
+    su.uTime.value = (su.uTime.value as number) + raw;
+    // dynamic bloom: base + speed surge + dash/overdrive glow
+    const od = this.odT > 0 ? 0.3 : 0;
+    pl.bloom.strength = this.bloomBase + this.speedFx * 0.5 + (this.dashT > 0 ? 0.3 : 0) + od;
+    // motion blur only at very high speed, only when the profile allows it
+    if (this.gfx.profile.motionBlur) {
+      const damp = this.speedFx > 0.72 ? lerp(0, 0.58, (this.speedFx - 0.72) / 0.28) : 0;
+      pl.afterimage.enabled = damp > 0.01;
+      (pl.afterimage.uniforms as Record<string, THREE.IUniform>).damp.value = damp;
+    } else {
+      pl.afterimage.enabled = false;
+    }
+    // natural exposure adaptation: eyes adjust to the daylight level
+    const gu = pl.grade.uniforms as Record<string, THREE.IUniform>;
+    const wantEx = 1.06 - this.weather.out.sunI * 0.16 + this.weather.out.night * 0.1;
+    gu.uExposure.value = lerp(gu.uExposure.value as number, wantEx, Math.min(1, raw * 0.8));
+  }
 
   /** weather + space + traffic + fog/lights, driven every frame */
   private updateEnvironment(dt: number): void {
@@ -590,9 +718,12 @@ export class Engine {
     // facade window lights: off by day, warm glow by night
     this.city.setNight(this.weather.out.night * (1 - spaceFade * 0.9));
 
-    // sun & ambient follow the weather (shadow frustum tracks the hero)
-    this.sunLight.position.copy(this.weather.sunDir).multiplyScalar(900).add(this.pos);
-    this.sunLight.target.position.copy(this.pos);
+    // sun & ambient follow the weather (shadow frustum tracks the hero).
+    // target/position snap to a coarse grid → the shadow map doesn't shimmer
+    const snap = (v: number) => Math.round(v / 4) * 4;
+    this._v3.set(snap(this.pos.x), this.pos.y, snap(this.pos.z));
+    this.sunLight.position.copy(this.weather.sunDir).multiplyScalar(900).add(this._v3);
+    this.sunLight.target.position.copy(this._v3);
     this.sunLight.target.updateMatrixWorld();
     this.sunLight.color.copy(this.weather.out.sunColor);
     this.sunLight.intensity = this.weather.out.sunI * 2.6;
@@ -625,14 +756,45 @@ export class Engine {
       }
     }
 
-    // ---- wet roads: rain darkens + glosses the asphalt ----
+    // ---- wet roads: rain darkens + glosses the asphalt (env reflections up) ----
     const gm = this.city.groundMat;
     if (gm) {
       const wet = clamp(this.weather.out.rain, 0, 1);
-      gm.roughness = lerp(0.95, 0.3, wet);
-      gm.metalness = lerp(0.05, 0.5, wet);
+      gm.roughness = lerp(1, 0.3, wet);
+      gm.metalness = lerp(0.05, 0.55, wet);
       gm.color.setScalar(lerp(0.72, 0.42, wet));
+      gm.envMapIntensity = lerp(0.18, 1.15, wet);
     }
+
+    // ---- waterfront: waves + reflections follow the sky ----
+    this.water.update(dt, {
+      sunDir: this.weather.sunDir,
+      sunCol: this.weather.out.sunColor,
+      horizon: this.weather.out.horizon,
+      zenith: this.weather.out.zenith,
+      night: this.weather.out.night,
+      fogColor: fog.color,
+      fogD: fog.density,
+    }, this.waterWaveScale);
+
+    // ---- PMREM environment: track the day palette on a slow cadence ----
+    if (this.envOn) {
+      this.env.update(dt, {
+        top: this.weather.out.zenith,
+        mid: _c1.copy(this.weather.out.horizon).lerp(this.weather.out.zenith, 0.5),
+        bot: this.weather.out.horizon,
+        sunDir: this.weather.sunDir,
+        sunCol: this.weather.out.sunColor,
+        sunI: this.weather.out.sunI,
+      }, this.gfx.profile.envRefresh, this.scene, this.gfx.profile.envIntensity);
+    }
+
+    // ---- sun lens flare: day + clear skies only ----
+    this.sunFlare.visible =
+      this.gfx.profile.tier !== "low" &&
+      this.weather.out.sunI > 0.28 &&
+      !this.spaceMode &&
+      this.weather.weather !== "storm" && this.weather.weather !== "fog";
 
     // ---- ambient audio: rain, sirens, city hum ----
     audio.setRain(clamp(this.weather.out.rain, 0, 1) * (1 - spaceFade));
@@ -1114,7 +1276,7 @@ export class Engine {
     this.trail.update(this.pos, this.camera, clamp((speed - 26) / 70, 0, 1) * (this.dashT > 0 ? 1 : 0.8));
 
     // hero light
-    const lightK = this.odT > 0 ? 3.4 : this.dashT > 0 ? 2.6 : this.cycloneT > 0 ? 2.2 : blocking ? 1.6 : speed > 60 ? 1.1 : 0.4;
+    const lightK = this.odT > 0 ? 3.4 : this.dashT > 0 ? 2.6 : this.cycloneT > 0 ? 2.2 : blocking ? 1.6 : 0.4 + clamp(speed / 62, 0, 1) * 1.3;
     this.heroLight.position.copy(this.pos);
     this.heroLight.color.setHex(
       this.odT > 0 ? 0xff9a3c : this.cycloneT > 0 ? 0xffd23f : blocking ? 0x6ecbff : 0x8fc4ff,
@@ -2921,6 +3083,7 @@ export class Engine {
     this.rig.group.position.copy(pos);
     this.rig.group.quaternion.copy(quat);
     this.scene.add(this.rig.group);
+    this.syncHeroShadow();
     this.scene.remove(old.group);
     old.dispose();
     this.hud.skin = skin.id;
@@ -2943,27 +3106,18 @@ export class Engine {
     audio.play("swap", 1);
   }
 
-  /** real sun shadows — only on high/ultra quality */
-  private setShadows(on: boolean): void {
-    if (on === this.shadowsOn) return;
-    this.shadowsOn = on;
-    this.renderer.shadowMap.enabled = on;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.sunLight.castShadow = on;
-    this.city.setShadows(on);
-    this.city.groundMat!.needsUpdate = true;
-  }
 
   /** apply quality/audio settings live */
   applySettings(): void {
     const st = settings.get();
-    const qp = qualityProfile(st.quality);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qp.pixelRatio));
-    this.onResize();
-    this.bloomOn = qp.bloom && this.fpsEma > 28;
     this.shakeEnabled = st.shake;
     this.autoAim = st.autoAim;
-    this.setShadows(qualityProfile(st.quality).shadows);
+    if (st.quality === "auto") {
+      this.gfx.manual = false;
+      this.gfx.beginProbe();          // re-measure and pick a tier
+    } else {
+      this.gfx.force(st.quality);     // explicit tier → apply immediately
+    }
     audio.setVolumes({ master: st.master, sfx: st.sfx, music: st.music });
   }
 
@@ -3136,16 +3290,28 @@ export class Engine {
     const flat = Math.hypot(this.vel.x, this.vel.z);
 
     // camera yaw trails the hero's heading
+    const yawPrev = this.camYaw;
     if (!loose && flat > 4) {
       const travel = Math.atan2(this.vel.x, this.vel.z);
       this.camYaw = lerpAngle(this.camYaw, travel, 1 - Math.exp(-2.6 * raw));
     } else if (!loose) {
       this.camYaw = lerpAngle(this.camYaw, this.yaw, 1 - Math.exp(-1.2 * raw));
     }
+    // banking follows the TURN RATE (smoothed) — feels like aerial inertia
+    {
+      let dy = this.camYaw - yawPrev;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      const rate = dy / Math.max(1e-4, raw);
+      const bankT = clamp(-rate * 0.55, -0.38, 0.38);
+      this.camBank += (bankT - this.camBank) * (1 - Math.exp(-3.2 * raw));
+    }
 
     const portrait = this.camera.aspect < 1;
     const back = 8.5 + clamp(speed * 0.06, 0, 5) + (this.dashT > 0 ? 3.5 : 0) + (portrait ? 3 : 0);
-    const up = 3.1 + clamp(speed * 0.012, 0, 2.2) + (portrait ? 1.4 : 0) + (this.grounded ? -1.1 : 0);
+    // dives pull the camera up to frame the drop; climbs drop it low to look up
+    const diveFraming = this.grounded ? 0 : clamp(-this.vel.y * 0.028, -1.15, 1.7);
+    const up = 3.1 + clamp(speed * 0.012, 0, 2.2) + (portrait ? 1.4 : 0) + (this.grounded ? -1.1 : 0) + diveFraming;
     this._fwd.set(Math.sin(this.camYaw), 0, Math.cos(this.camYaw));
 
     this.camPos.set(
@@ -3188,12 +3354,23 @@ export class Engine {
       this.camera.rotateZ((Math.random() - 0.5) * s * 0.004);
     }
 
-    // roll the camera slightly with the hero's bank
-    this.camera.rotateZ(-this.roll * 0.22);
+    // roll: hero bank + turn-rate banking
+    this.camera.rotateZ(-this.roll * 0.15 - this.camBank * 0.5);
+
+    // subtle speed shake (bounded, never nauseating) at very high speed
+    if (this.shakeEnabled) {
+      const amp = clamp((speed - 42) / 62, 0, 1) * 0.045 * (this.dashT > 0 ? 1.5 : 1);
+      if (amp > 0.001) {
+        const tt = this.tReal * 11;
+        this.camera.position.x += Math.sin(tt * 1.7) * amp;
+        this.camera.position.y += Math.sin(tt * 2.3 + 1.3) * amp * 0.8;
+        this.camera.rotateZ(Math.sin(tt * 1.1) * amp * 0.022);
+      }
+    }
 
     // speed FOV + impact kick
     this.fovKick *= Math.exp(-5 * raw);
-    const fovT = (portrait ? 71 : 60) + clamp((speed - 30) / 140, 0, 1) * 22 + (this.dashT > 0 ? 8 : 0) + this.fovKick;
+    const fovT = (portrait ? 71 : 60) + clamp((speed - 30) / 140, 0, 1) * 26 + (this.dashT > 0 ? 9 : 0) + this.fovKick;
     this.camera.fov = lerp(this.camera.fov, fovT, 1 - Math.exp(-4 * raw));
     this.camera.updateProjectionMatrix();
   }
@@ -3241,7 +3418,7 @@ export class Engine {
     h.inSpace = this.spaceMode;
     h.weatherLabel = this.weather.out.label;
     h.ageNext = this.ageT / 30;
-    h.fps = Math.round(this.fpsEma);
+    h.fps = Math.round(1000 / Math.max(1, this.gfx.stats.ema));
     const np = this.space.nearestPlanet(this.pos);
     h.planet = this.pos.y > 900 && np && np.dist < np.planet.r * 4.5 ? np.planet.name : "";
   }

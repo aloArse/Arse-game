@@ -1,6 +1,6 @@
 // ---------- Persistent game settings (localStorage-backed, pub/sub) ----------
 
-export type Quality = "low" | "medium" | "high" | "ultra";
+export type Quality = "auto" | "low" | "medium" | "high" | "ultra";
 
 export interface Settings {
   master: number;      // 0..1
@@ -23,7 +23,7 @@ const DEFAULTS: Settings = {
   master: 0.85,
   sfx: 1,
   music: 0.55,
-  quality: "high",
+  quality: "auto",
   shake: true,
   showFps: false,
   loadout: [...DEFAULT_LOADOUT],
@@ -53,7 +53,15 @@ function load(): Settings {
     const raw = localStorage.getItem(KEY);
     if (!raw) return { ...DEFAULTS };
     const p = JSON.parse(raw) as Partial<Settings>;
-    const q: Quality = p.quality === "low" || p.quality === "medium" || p.quality === "high" || p.quality === "ultra" ? p.quality : "high";
+    const q: Quality = p.quality === "auto" || p.quality === "low" || p.quality === "medium" || p.quality === "high" || p.quality === "ultra" ? p.quality : "auto";
+    // one-time migration: the old default "high" was never an explicit
+    // choice — move it to the new adaptive default
+    let out: Quality = q;
+    if (out === "high") {
+      try {
+        if (!localStorage.getItem("arse.autoq.v1")) { out = "auto"; localStorage.setItem("arse.autoq.v1", "1"); }
+      } catch { /* private mode */ }
+    }
     const loadout = Array.isArray(p.loadout)
       ? p.loadout.filter((x) => typeof x === "string").slice(0, 6)
       : [];
@@ -61,7 +69,7 @@ function load(): Settings {
       master: clamp01(p.master, DEFAULTS.master),
       sfx: clamp01(p.sfx, DEFAULTS.sfx),
       music: clamp01(p.music, DEFAULTS.music),
-      quality: q,
+      quality: out,
       shake: p.shake !== false,
       showFps: p.showFps === true,
       loadout: loadout.length ? loadout : [...DEFAULT_LOADOUT],
@@ -112,6 +120,9 @@ export function qualityProfile(q: Quality): {
       return { pixelRatio: 1.35, bloom: true, particle: 0.75, clouds: 0.7, traffic: 0.6, shadows: false };
     case "ultra":
       return { pixelRatio: 2.5, bloom: true, particle: 1.3, clouds: 1.2, traffic: 1.25, shadows: true };
+    case "auto":
+      // placeholder until the boot probe resolves a tier; slightly conservative
+      return { pixelRatio: 1.6, bloom: true, particle: 1, clouds: 1, traffic: 1, shadows: true };
     default:
       return { pixelRatio: 2, bloom: true, particle: 1, clouds: 1, traffic: 1, shadows: true };
   }

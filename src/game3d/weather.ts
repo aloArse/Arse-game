@@ -109,6 +109,11 @@ export class Weather {
   private boltT = 0;
   private drift = 0;
   private flashT = 0;
+  /** graphics tier toggle: high-altitude cirrus deck detail */
+  setCirrus(on: boolean): void {
+    this.skyMat.uniforms.uCirrus.value = on ? 1 : 0;
+  }
+
   /** engine reads this to flash the scene when lightning strikes */
   lightningFlash = 0;
 
@@ -119,6 +124,7 @@ export class Weather {
     fogColor: new THREE.Color(0x5a4a72),
     fogD: 0.0014,
     horizon: new THREE.Color(0xff9a5a),
+    zenith: new THREE.Color(0x2a6fd8),   // sky top (water/env reflections read this)
     night: 0,                    // 0 day … 1 night
     label: "روز",
     rain: 0,                     // 0..1 precipitation (wet roads, rain SFX)
@@ -126,9 +132,10 @@ export class Weather {
     fogC: 1,                     // fog density multiplier (heavy in "fog" front)
   };
 
-  constructor(scene: THREE.Scene, quality: number) {
+  constructor(scene: THREE.Scene, quality: number, cirrus = true) {
     this.build(quality);
     scene.add(this.group);
+    this.skyMat.uniforms.uCirrus.value = cirrus && quality > 0.5 ? 1 : 0;
   }
 
   private build(quality: number): void {
@@ -144,6 +151,8 @@ export class Weather {
         moonDir: { value: new THREE.Vector3(0, 0, 1) },
         night: { value: 0 },
         flash: { value: 0 },
+        uCirrus: { value: 1 },
+        uRay: { value: 1 },
       },
       vertexShader: /* glsl */ `
         varying vec3 vW;
@@ -157,21 +166,56 @@ export class Weather {
         uniform vec3 sunDir; uniform vec3 sunCol; uniform vec3 moonDir;
         uniform float night; uniform float flash;
         varying vec3 vW;
+        uniform float uCirrus; uniform float uRay;
         float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p); vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+                     mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x), u.y);
+        }
         void main() {
           vec3 d = normalize(vW);
           float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
           vec3 c = mix(bot, mid, smoothstep(0.42, 0.56, h));
           c = mix(c, top, smoothstep(0.54, 0.96, h));
+          // ---- Rayleigh-ish depth tint: horizon lightens toward the sun ----
+          vec3 sd = normalize(sunDir);
+          float sunUp = clamp(sd.y, -1.0, 1.0);
+          float toSun = max(0.0, dot(normalize(vec3(d.x, 0.0, d.z)), normalize(vec3(sd.x, 0.0, sd.z))));
+          float rayleigh = pow(1.0 - max(0.0, d.y), 3.0);
+          c += mix(bot, sunCol, 0.5) * rayleigh * toSun * 0.35 * (1.0 - night * 0.8) * (1.0 - abs(sunUp) * 0.55);
           // horizon haze
           float haze = exp(-abs(d.y) * 9.0);
           c += vec3(0.30, 0.15, 0.10) * haze * 0.5 * (1.0 - night * 0.7);
-          // sun
-          float s = max(0.0, dot(d, normalize(sunDir)));
-          c += sunCol * smoothstep(0.9992, 0.9997, s) * 5.0;
+          // ---- cirrus cloud deck (fbm, wind-animated) ----
+          if (uCirrus > 0.5) {
+            vec2 cp = d.xz / max(0.12, d.y + 0.18) * 3.4;
+            float cir = vnoise(cp * vec2(1.4, 4.2) + vec2(vnoise(cp * 2.8) * 2.0, 0.0));
+            cir = smoothstep(0.52, 0.86, cir);
+            float band = smoothstep(0.06, 0.3, d.y) * (1.0 - smoothstep(0.55, 0.9, d.y));
+            vec3 cirCol = mix(vec3(1.0), sunCol, 0.35) * (0.55 + 0.45 * toSun);
+            cirCol = mix(cirCol * 0.25, cirCol, 1.0 - night * 0.85);
+            c = mix(c, cirCol, cir * band * 0.38);
+          }
+          // ---- sun: limb-darkened disc + glow + glare ----
+          float s = max(0.0, dot(d, sd));
+          float disc = smoothstep(0.99935, 0.99965, s);
+          float limb = smoothstep(0.99935, 0.9996, s);
+          c += sunCol * disc * (3.4 + 1.8 * limb) * (0.35 + 0.65 * smoothstep(-0.06, 0.12, sunUp));
           c += sunCol * pow(s, 340.0) * 3.4;
           c += sunCol * pow(s, 22.0) * 0.5;
           c += sunCol * pow(s, 7.0) * 0.26;
+          // ---- crepuscular god rays around a low sun ----
+          if (uRay > 0.5) {
+            float lowSun = (1.0 - smoothstep(0.06, 0.34, abs(sunUp))) * (1.0 - night * 0.75);
+            if (lowSun > 0.01 && s > 0.0) {
+              float ang = atan(dot(d, vec3(-sd.z, 0.0, sd.x)), dot(d, sd));
+              float rays = vnoise(vec2(ang * 10.0, 0.0));
+              rays = pow(rays, 2.4);
+              c += sunCol * rays * pow(s, 3.0) * lowSun * 0.5 * (1.0 + haze * 0.8);
+            }
+          }
           // moon (visible at night)
           float mo = max(0.0, dot(d, normalize(moonDir)));
           float moonDisc = smoothstep(0.99955, 0.99985, mo);
@@ -324,6 +368,7 @@ export class Weather {
     g(a.p.sunCol, b.p.sunCol, this.skyMat.uniforms.sunCol.value);
     g(a.p.fog, b.p.fog, this.out.fogColor);
     g(a.p.bot, b.p.bot, this.out.horizon);
+    g(a.p.top, b.p.top, this.out.zenith);
     this.out.sunI = lerp(a.p.sunI, b.p.sunI, k) * lerp(1, f.dim, 0.85);
     this.out.ambI = lerp(a.p.ambI, b.p.ambI, k) * lerp(1, f.dim, 0.5);
     this.out.fogD = lerp(a.p.fogD, b.p.fogD, k) * lerp(1, 1.5, f.desat) * f.fogMul;

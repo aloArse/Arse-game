@@ -1149,7 +1149,7 @@ export class Hero {
 
   private buildHands(pal: Palette): void {
     const mat = new THREE.MeshPhysicalMaterial({
-      color: pal.accent, roughness: 0.34, metalness: 0.3, clearcoat: 0.75,
+      color: pal.accent, roughness: 0.28, metalness: 0.62, clearcoat: 0.75, envMapIntensity: 0.9,
     });
     this.mats.push(mat);
     const fingerNames = ["Thumb", "Index", "Middle", "Ring", "Pinky"];

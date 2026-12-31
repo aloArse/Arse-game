@@ -13,10 +13,14 @@
 #                                          from the BROWSER CWD, so the repo
 #                                          root copy is what actually gets read.
 #
-# Why the extra npm ICD (@onirenaud/swiftshader-vulkan):
-#   the bundled libvk_swiftshader.so advertises no VK_KHR_surface /
-#   VK_EXT_headless_surface instance extensions, so ANGLE (use-angle=swiftshader)
-#   fails with "Internal Vulkan error (-7)". The modern drop does.
+# Launch flags that make it work (from @sparticuz/chromium source):
+#   --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader
+#   --ignore-gpu-blocklist --in-process-gpu
+# --in-process-gpu is the key: the GPU thread inherits LD_LIBRARY_PATH, so the
+# SwiftShader stack resolves. (Out-of-process GPU strips the environment.)
+#
+# Extra npm ICD (@onirenaud/swiftshader-vulkan): a modern driver drop with
+# headless-surface extensions, used as the ICD target for the vulkan loader.
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
@@ -30,9 +34,16 @@ import { unpackTar } from 'modern-tar/fs';
 const bin = '/tmp/cpkg/node_modules/@sparticuz/chromium/bin/';
 const dec = async (src, dst) => { await pipeline(createReadStream(bin + src, { highWaterMark: 2 ** 22 }), createBrotliDecompress({ chunkSize: 2 ** 21 }), createWriteStream(dst, { mode: 0o700 })); return dst; };
 await dec('chromium.br', '/tmp/chromium');
-for (const [br, out] of [['al2023.tar.br', '/tmp/al2023'], ['swiftshader.tar.br', '/tmp/swiftshader'], ['fonts.tar.br', '/tmp/fonts']]) {
+for (const [br, out] of [['al2023.tar.br', '/tmp/al2023'], ['fonts.tar.br', '/tmp/fonts']]) {
   const tar = await dec(br, '/tmp/' + br.replace('.br', ''));
   await pipeline(createReadStream(tar), unpackTar(out, { strict: true }));
+}
+// CRITICAL (per @sparticuz/chromium README): the swiftshader files must be
+// extracted DIRECTLY into /tmp — next to the /tmp/chromium binary — so the
+// GPU stack resolves them relative to the executable.
+{
+  const tar = await dec('swiftshader.tar.br', '/tmp/sw.tar');
+  await pipeline(createReadStream(tar), unpackTar('/tmp', { strict: true }));
 }
 console.log('chromium + libs extracted');
 "

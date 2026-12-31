@@ -4,8 +4,8 @@ const EXE = "/tmp/chromium";
 const errors = [];
 const launch = await chromium.launch({
   executablePath: EXE, headless: true,
-  env: { ...process.env, LD_LIBRARY_PATH: "/tmp/al2023/lib:/tmp/swiftshader" },
-  args: ["--no-sandbox", "--disable-dev-shm-usage", "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--use-gl=angle"],
+  env: { ...process.env, LD_LIBRARY_PATH: "/tmp:/tmp/al2023/lib:/tmp/swiftshader" },
+  args: ["--no-sandbox", "--disable-dev-shm-usage", "--ignore-gpu-blocklist", "--in-process-gpu", "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--use-gl=angle"],
 });
 const viewports = [
   { name: "portrait-small", w: 360, h: 640 },
